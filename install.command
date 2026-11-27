@@ -12,8 +12,9 @@ fi
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 WORKDIR=$(/usr/bin/mktemp -d -t cherry-orchestrator)
 trap '/bin/rm -rf "$WORKDIR"' EXIT
-if ! python3 build_app.py "$APP" "$WORKDIR/Cherry Studio.app"; then
-  printf '%s\n' '请确认当前是未打过该补丁的兼容 2.2.3 应用。安装未开始。'
+if ! python3 -B build_app.py "$APP" "$WORKDIR/Cherry Studio.app"; then
+  printf '%s\n' '识别不到兼容的 Cherry Studio 2.2.3 构建，安装未开始。'
   exit 1
 fi
+[[ -d "$WORKDIR/Cherry Studio.app" ]] || exit 0
 /bin/bash install_app.sh "$WORKDIR/Cherry Studio.app" "$PWD/应用备份"

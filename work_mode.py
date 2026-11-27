@@ -261,8 +261,25 @@ const CHERRY_ORCHESTRATOR_INSTRUCTIONS = [
 '''
 
 
+def patch_planner_prompt(source):
+    start = "const CHERRY_ORCHESTRATOR_INSTRUCTIONS = [\n"
+    end = r'].join("\n");'
+    previous = '    "For actionable tasks, first decide scope, plan and acceptance criteria. Then use the native subagent tool for execution. The host routes it to the configured executor as a fresh foreground child and returns the result to you.",'
+    parallel = '''    "For actionable tasks, first decide scope, plan and acceptance criteria. Delegate implementation with the native subagent tool. The host runs each direct assignment in a fresh context on the configured executor and waits for its result.",
+    "When multiple assignments are independent, send their subagent calls together in the same message so Cherry runs them in parallel. Give each executor a self-contained assignment. Use separate batches only when a later assignment needs an earlier result.",'''
+    if source.count(start) != 1:
+        raise ValueError("Expected one Orchestrator planner prompt")
+    prefix, rest = source.split(start, 1)
+    prompt, separator, suffix = rest.partition(end)
+    if not separator:
+        raise ValueError("Cannot locate the end of the Orchestrator planner prompt")
+    if parallel in prompt:
+        return source
+    return prefix + start + replace_once(prompt, previous, parallel) + separator + suffix
+
+
 def patch_main(source):
-    source = replace_once(source, 'var PiDurableRuntimeConnection = class {', MODE_HELPERS + '\nvar PiDurableRuntimeConnection = class {')
+    source = replace_once(source, 'var PiDurableRuntimeConnection = class {', patch_planner_prompt(MODE_HELPERS) + '\nvar PiDurableRuntimeConnection = class {')
     first_route = '\t"ai.agent.create": require_apiGateway.defineRoute({'
     schemas = r'''
     "ai.agent.orchestrator.defaults": require_apiGateway.defineRoute({ input: zod.undefined(), output: zod.custom() }),

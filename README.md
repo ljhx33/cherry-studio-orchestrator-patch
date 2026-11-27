@@ -20,6 +20,8 @@ An independent macOS patch for Cherry Studio 2.2.3 that adds a planner/executor 
 
 ## 升级与恢复
 
+已安装本项目的旧版补丁时，可以直接用新版 `install.command` 升级。脚本会识别已有的编排配置代码，仅更新派工提示。重复运行时会识别已升级的版本。
+
 `orchestrator.json` 储存在 Cherry 用户数据目录，保存默认值、最近组合和对话配置。应用重启会读取此文件。官方更新会替换应用，更新后的程序需要对应版本的补丁才能显示编排入口。兼容检查遇到未知版本或不匹配的构建时会停止安装。
 
 恢复旧应用时，先退出当前应用，再用安装时备份的 `.app` 替换 `/Applications/Cherry Studio.app`。

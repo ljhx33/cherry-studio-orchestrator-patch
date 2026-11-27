@@ -10,10 +10,11 @@ import sys
 
 from asar_patch import archive_paths, read_archive_assets, replace_archive
 from settings import patch_settings
-from work_mode import patch_main, patch_behavior, patch_work, patch_model_menu
+from work_mode import patch_main, patch_behavior, patch_work, patch_model_menu, patch_planner_prompt
 
+MAIN_ASSET = "out/main/main.js"
 PATCHES = {
-    "out/main/main.js": patch_main,
+    MAIN_ASSET: patch_main,
     "node_modules/@cherrystudio/agent-behavior/dist/index.mjs": patch_behavior,
     "out/renderer/assets/ModelSettings-BQbDUQL7.js": patch_settings,
     "out/renderer/assets/ModelSelector-BoOOzhJJ.js": patch_model_menu,
@@ -51,12 +52,16 @@ def resolve_renderer_assets(archive):
 
 
 def build_replacements(archive):
+    main = read_archive_assets(archive, [MAIN_ASSET])[MAIN_ASSET]
+    if b"ai.agent.orchestrator.presets" in main:
+        updated = patch_planner_prompt(main.decode()).encode()
+        return {} if updated == main else {MAIN_ASSET: updated}
+
     resolved = resolve_renderer_assets(archive)
     destination = {path: RENDERER_DIR + resolved[Path(path).name]
                    if path.startswith(RENDERER_DIR) else path for path in PATCHES}
-    assets = read_archive_assets(archive, destination.values())
-    if b"ai.agent.orchestrator.presets" in assets["out/main/main.js"]:
-        raise ValueError("This app bundle already contains the Orchestrator patch")
+    assets = read_archive_assets(archive, (path for path in destination.values() if path != MAIN_ASSET))
+    assets[MAIN_ASSET] = main
     replacements = {}
     for source, patch in PATCHES.items():
         target = destination[source]
@@ -86,6 +91,9 @@ def build(source, staged_app):
         raise ValueError("This patch was built for Cherry Studio 2.2.3")
     source_asar = source / "Contents/Resources/app.asar"
     replacements = build_replacements(source_asar)
+    if not replacements:
+        print("Orchestrator 已是最新，本机应用未改动。")
+        return
     staged_app.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["ditto", str(source), str(staged_app)], check=True)
     staged_asar = staged_app / "Contents/Resources/app.asar"
