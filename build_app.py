@@ -14,6 +14,7 @@ from coordination_ui import patch_coordination_ui
 from settings import patch_settings
 from work_mode import (
     patch_behavior,
+    patch_executor_binding,
     patch_main,
     patch_model_menu,
     patch_session_profiles_main,
@@ -28,14 +29,14 @@ ORCHESTRATOR_MARKER = b"ai.agent.orchestrator.validate"
 PATCHES = {
     MAIN_ASSET: patch_main,
     "node_modules/@cherrystudio/agent-behavior/dist/index.mjs": patch_behavior,
-    "out/renderer/assets/ModelSettings-BQbDUQL7.js": patch_settings,
     "out/renderer/assets/ModelSelector-BoOOzhJJ.js": patch_model_menu,
     WORK_ASSET: patch_work,
 }
 UPDATES = {
-    MAIN_ASSET: lambda source: patch_coordination_backend(patch_session_profiles_main(source)),
-    WORK_ASSET: patch_session_profiles_work,
-    MESSAGE_ASSET: patch_coordination_ui,
+    MAIN_ASSET: (patch_session_profiles_main, patch_executor_binding, patch_coordination_backend),
+    WORK_ASSET: (patch_session_profiles_work,),
+    "out/renderer/assets/ModelSettings-BQbDUQL7.js": (patch_settings,),
+    MESSAGE_ASSET: (patch_coordination_ui,),
 }
 RENDERER_DIR = "out/renderer/assets/"
 RENDERER_REFERENCES = (
@@ -89,8 +90,8 @@ def build_replacements(archive):
                 chunk = chunk.replace(f'"./{name}"', f'"./{reference}"')
         if source in initial_patches:
             chunk = initial_patches[source](chunk)
-        if source in UPDATES:
-            chunk = UPDATES[source](chunk)
+        for upgrade in UPDATES.get(source, ()):
+            chunk = upgrade(chunk)
         if is_renderer:
             for reference, name in resolved.items():
                 chunk = chunk.replace(f'"./{reference}"', f'"./{name}"')

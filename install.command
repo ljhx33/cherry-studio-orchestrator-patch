@@ -10,6 +10,7 @@ if [[ "$VERSION" != '2.2.3' ]]; then
 fi
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+SOURCE_ID=$(/usr/bin/stat -f '%d:%i:%m:%c:%z' "$APP/Contents/Resources/app.asar")
 WORKDIR=$(/usr/bin/mktemp -d -t cherry-orchestrator)
 trap '/bin/rm -rf "$WORKDIR"' EXIT
 if ! python3 -B build_app.py "$APP" "$WORKDIR/Cherry Studio.app"; then
@@ -17,4 +18,4 @@ if ! python3 -B build_app.py "$APP" "$WORKDIR/Cherry Studio.app"; then
   exit 1
 fi
 [[ -d "$WORKDIR/Cherry Studio.app" ]] || exit 0
-/bin/bash install_app.sh "$WORKDIR/Cherry Studio.app" "$PWD/应用备份"
+/bin/bash install_app.sh "$WORKDIR/Cherry Studio.app" "$PWD/应用备份" "$SOURCE_ID"

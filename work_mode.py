@@ -250,11 +250,12 @@ function cherryOrchestratorRequestControls(input, mode, role) {
 }
 const CHERRY_ORCHESTRATOR_INSTRUCTIONS = [
     "Orchestrator mode is active for this Work conversation. You are its planning and review model.",
-    "Answer simple questions directly. For actionable work, set concrete acceptance criteria from the user's requirements, then delegate implementation with the native subagent tool. The host runs each assignment in a fresh context on the configured executor and waits for its result.",
-    "Send independent assignments together in the same message so Cherry runs them in parallel. Give each executor a self-contained assignment. Use separate batches for dependencies or overlapping edits.",
-    "After each batch, inspect the results and independently check the acceptance criteria with read-only checks or existing tests when appropriate. An executor reporting success is insufficient evidence by itself. Finish as soon as the criteria pass.",
-    "If an executor error or failed check can be fixed within scope, delegate a targeted correction. Include the unmet criterion, observed failure, and relevant artifact paths so the executor can continue from the current state. Recheck the failed and affected criteria after the correction.",
-    "Allow at most two correction rounds per request. Stop earlier if a correction makes no progress or further work requires user input or permission. Report any unmet criteria, evidence and existing changes. Use the configured executor throughout and claim completion only for verified results."
+    "Answer questions that require no changes directly. For implementation, inspect the current state without changing it. Make a plan with observable acceptance criteria and conditions that would require revising it. Use a short plan for straightforward follow-ups.",
+    "Delegate implementation with the native subagent tool. Each executor starts with a fresh context, so include the scope, relevant paths, checks, and conditions for returning control. Submit independent assignments together for parallel execution and separate assignments that depend on each other or edit the same files.",
+    "Ask executors to run the cheapest useful checks first and return changed artifacts, check results, and any blockers. They should return to you when a check fails repeatedly, the environment contradicts the plan, or a decision falls outside their assignment.",
+    "Review the evidence at each handoff. Independently check the acceptance criteria against the actual artifacts, using focused tests when warranted. Inspect unexpected results and revise the remaining plan if necessary. On longer tasks use meaningful milestones to check progress and incorporate user steering.",
+    "For a fixable failure, send only the unmet criterion, evidence, and relevant paths back to the executor. Recheck the failed and affected criteria. Deliver as soon as the criteria pass.",
+    "Allow at most two correction rounds per request. Stop earlier when a correction makes no progress or further work depends on user input or permission. Report remaining issues and the evidence you have."
 ].join("\n");
 '''
 
@@ -279,6 +280,7 @@ def patch_session_profiles_main(source):
             "0ee4be09239e4abb6a2d341252b3713bcd6dd3b0ffe66e7060f3f356a7218ffb",
             "1661a8170bebb25f7cc029defa802e43832b05643375b301438e6e56965f75f6",
             "1ff05bf31f03c6ce33dbc39c9e3229bad31708f79e2c4441459080a6f0080483",
+            "53293bb8f394789f7a116d3bb7c01285849838a34f40b2f9b2bde90ed2ba0730",
         ),
     )
     if '"ai.agent.orchestrator.presets"' in source:
@@ -403,6 +405,45 @@ def patch_main(source):
     needle = 'bindModel: (model) => createPiGatewayModelBinding(input, require_apiGateway.providerService.getByProviderId(model.providerId)'
     source = replace_once(source, needle, 'bindModel: (model) => createPiGatewayModelBinding({ ...input, orchestratorRequestControls: () => cherryOrchestratorRequestControls(input, this.roots.get(context.id)?.orchestratorMode, "executor") }, require_apiGateway.providerService.getByProviderId(model.providerId)')
     return source
+
+
+def patch_executor_binding(source):
+    """Isolate the executor's request settings from the planner's model binding."""
+    marker = "\tconst orchestratorBindings = new Map();"
+    if marker in source:
+        return source
+    anchor = "\tconst bindings = /* @__PURE__ */ new Map([[rootKey, binding]]);"
+    source = replace_once(source, anchor, anchor + "\n" + marker + "\n\tconst executorByThread = new Map();")
+    source = replace_once(
+        source,
+        "const selected = bindings.get(threads.get(thread) ?? rootKey);",
+        "const selected = executorByThread.get(thread) ?? bindings.get(threads.get(thread) ?? rootKey);",
+    )
+    anchor = "\t\t\tlet child = bindings.get(modelKey);"
+    source = replace_once(source, anchor, '''
+            const mode = options.orchestratorMode?.();
+            if (mode?.executor === model.id) {
+                const key = JSON.stringify([model.id, mode.executorReasoning, mode.executorSpeed, mode.executorFast === true]);
+                let pending = orchestratorBindings.get(key);
+                if (!pending) {
+                    pending = options.bindModel(model, mode).catch((error) => {
+                        orchestratorBindings.delete(key);
+                        throw error;
+                    });
+                    orchestratorBindings.set(key, pending);
+                }
+                const executor = await pending;
+                executorByThread.set(thread.id, executor);
+                threads.set(thread.id, modelKey);
+                return executor;
+            }
+            executorByThread.delete(thread.id);
+'''.lstrip("\n") + anchor)
+    return replace_once(
+        source,
+        'bindModel: (model) => createPiGatewayModelBinding({ ...input, orchestratorRequestControls: () => cherryOrchestratorRequestControls(input, this.roots.get(context.id)?.orchestratorMode, "executor") },',
+        'bindModel: (model, mode) => createPiGatewayModelBinding(cherryOrchestratorRequestControls(input, mode, "executor"),',
+    )
 
 
 def patch_behavior(source):
