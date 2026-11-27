@@ -250,28 +250,13 @@ function cherryOrchestratorRequestControls(input, mode, role) {
 }
 const CHERRY_ORCHESTRATOR_INSTRUCTIONS = [
     "Orchestrator mode is active for this Work conversation. You are its planning and review model.",
-    "For actionable tasks, first decide scope, plan and acceptance criteria. Then use the native subagent tool for execution. The host routes it to the configured executor as a fresh foreground child and returns the result to you.",
-    "Do not perform edits, builds, or other implementation yourself. After the executor returns, independently assess its evidence and use read-only verification or run existing tests when appropriate. Give the final answer after review.",
-    "For simple questions, answer directly. If the executor fails, explain the failure and existing changes. Do not substitute a model or claim completion."
+    "Answer simple questions directly. For actionable work, set concrete acceptance criteria from the user's requirements, then delegate implementation with the native subagent tool. The host runs each assignment in a fresh context on the configured executor and waits for its result.",
+    "Send independent assignments together in the same message so Cherry runs them in parallel. Give each executor a self-contained assignment. Use separate batches for dependencies or overlapping edits.",
+    "After each batch, inspect the results and independently check the acceptance criteria with read-only checks or existing tests when appropriate. An executor reporting success is insufficient evidence by itself. Finish as soon as the criteria pass.",
+    "If an executor error or failed check can be fixed within scope, delegate a targeted correction. Include the unmet criterion, observed failure, and relevant artifact paths so the executor can continue from the current state. Recheck the failed and affected criteria after the correction.",
+    "Allow at most two correction rounds per request. Stop earlier if a correction makes no progress or further work requires user input or permission. Report any unmet criteria, evidence and existing changes. Use the configured executor throughout and claim completion only for verified results."
 ].join("\n");
 '''
-
-
-def patch_planner_prompt(source):
-    start = "const CHERRY_ORCHESTRATOR_INSTRUCTIONS = [\n"
-    end = r'].join("\n");'
-    previous = '    "For actionable tasks, first decide scope, plan and acceptance criteria. Then use the native subagent tool for execution. The host routes it to the configured executor as a fresh foreground child and returns the result to you.",'
-    parallel = '''    "For actionable tasks, first decide scope, plan and acceptance criteria. Delegate implementation with the native subagent tool. The host runs each direct assignment in a fresh context on the configured executor and waits for its result.",
-    "When multiple assignments are independent, send their subagent calls together in the same message so Cherry runs them in parallel. Give each executor a self-contained assignment. Use separate batches only when a later assignment needs an earlier result.",'''
-    if source.count(start) != 1:
-        raise ValueError("Expected one Orchestrator planner prompt")
-    prefix, rest = source.split(start, 1)
-    prompt, separator, suffix = rest.partition(end)
-    if not separator:
-        raise ValueError("Cannot locate the end of the Orchestrator planner prompt")
-    if parallel in prompt:
-        return source
-    return prefix + start + replace_once(prompt, previous, parallel) + separator + suffix
 
 
 def _upgrade_profile_block(source, start, end, updated, previous_hashes):
@@ -288,13 +273,12 @@ def _upgrade_profile_block(source, start, end, updated, previous_hashes):
 
 
 def patch_session_profiles_main(source):
-    # These are the two published variants of the injected helpers, before and
-    # after the planner's parallel-assignment prompt update.
     source = _upgrade_profile_block(
         source, "\nfunction cherryOrchestratorPath(name) {", r'].join("\n");' + "\n",
-        patch_planner_prompt(MODE_HELPERS), (
+        MODE_HELPERS, (
             "0ee4be09239e4abb6a2d341252b3713bcd6dd3b0ffe66e7060f3f356a7218ffb",
             "1661a8170bebb25f7cc029defa802e43832b05643375b301438e6e56965f75f6",
+            "1ff05bf31f03c6ce33dbc39c9e3229bad31708f79e2c4441459080a6f0080483",
         ),
     )
     if '"ai.agent.orchestrator.presets"' in source:
@@ -317,7 +301,7 @@ def patch_session_profiles_work(source):
 
 
 def patch_main(source):
-    source = replace_once(source, 'var PiDurableRuntimeConnection = class {', patch_planner_prompt(MODE_HELPERS) + '\nvar PiDurableRuntimeConnection = class {')
+    source = replace_once(source, 'var PiDurableRuntimeConnection = class {', MODE_HELPERS + '\nvar PiDurableRuntimeConnection = class {')
     first_route = '\t"ai.agent.create": require_apiGateway.defineRoute({'
     schemas = r'''
     "ai.agent.orchestrator.defaults": require_apiGateway.defineRoute({ input: zod.undefined(), output: zod.custom() }),
