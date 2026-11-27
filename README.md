@@ -1,0 +1,27 @@
+# Cherry Studio Orchestrator
+
+Antigravity 风格的双模型编排，适用于 Cherry Studio 2.2.3 的 Pi Durable 工作会话。规划模型制定方案和复核，执行器用 Cherry 原生子任务完成委派。两者可以来自不同供应商，并分别使用模型支持的思考档位、服务速度和加速选项。
+
+An independent macOS patch for Cherry Studio 2.2.3 that adds a planner/executor pair to the Work model menu, with per-role thinking and speed settings.
+
+## 安装
+
+1. 从 [Cherry Studio v2.2.3 官方发布页](https://github.com/CherryHQ/cherry-studio/releases/tag/v2.2.3) 安装 macOS 版到 `/Applications/Cherry Studio.app`。本项目在 Apple Silicon 上验证。构建所用 Python 为 3.10 或更高版本。
+2. 完全退出 Cherry Studio。下载并解压本仓库，双击 `install.command` 或在解压后的目录运行 `bash install.command`。
+3. 重新打开 Cherry Studio。脚本会检查版本和修改位置、构建临时应用并使用本地临时签名，安装时在脚本目录保留一份完整的旧应用。构建与安装无需接触账号或聊天内容。
+
+## 使用
+
+- **设置 → 默认模型 → Orchestrator 设置**。配置默认的规划模型、执行器和两者的「响应设置」。档位选项由模型和供应商能力决定。
+- **工作 → Pi Durable 对话 → 模型菜单 → Orchestrator**。选默认或最近组合，也可以用「自定义本次对话」调整两个模型及档位。
+- 用「切回单模型」关闭当前对话的编排。任务运行中请先等该轮结束。
+
+## 升级与恢复
+
+`orchestrator.json` 储存在 Cherry 用户数据目录，保存默认值、最近组合和对话配置。应用重启会读取此文件。官方更新会替换应用，更新后的程序需要对应版本的补丁才能显示编排入口。兼容检查遇到未知版本或不匹配的构建时会停止安装。
+
+恢复旧应用时，先退出当前应用，再用安装时备份的 `.app` 替换 `/Applications/Cherry Studio.app`。
+
+## 源码与授权
+
+基于 [CherryHQ/cherry-studio v2.2.3](https://github.com/CherryHQ/cherry-studio/tree/v2.2.3) 的独立补丁，按 [GNU AGPL v3](LICENSE) 发布。仓库提供补丁与安装源码。本项目由社区维护。

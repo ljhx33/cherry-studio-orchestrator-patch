@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
+APP='/Applications/Cherry Studio.app'
+VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null || true)
+if [[ "$VERSION" != '2.2.3' ]]; then
+  printf '%s\n' '此维护包支持 Cherry Studio 2.2.3。当前版本需要对应补丁，应用未改动。'
+  exit 1
+fi
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+WORKDIR=$(/usr/bin/mktemp -d -t cherry-orchestrator)
+trap '/bin/rm -rf "$WORKDIR"' EXIT
+if ! python3 build_app.py "$APP" "$WORKDIR/Cherry Studio.app"; then
+  printf '%s\n' '请确认当前是未打过该补丁的兼容 2.2.3 应用。安装未开始。'
+  exit 1
+fi
+/bin/bash install_app.sh "$WORKDIR/Cherry Studio.app" "$PWD/应用备份"
