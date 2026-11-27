@@ -49,6 +49,26 @@ function WorkOrchestratorSession(props) {
         };
     }, [sessionId]);
     const enabled = Boolean(active && active.planner === model?.id);
+    const clearMode = async () => {
+        await ipcApi.request("ai.agent.orchestrator.set", { sessionId, mode: null });
+        setActive(null);
+        setDraft(null);
+    };
+    const selectPlainModel = async (nextModel) => {
+        if (changing || !canChangeModel || !nextModel) return;
+        setChanging(true);
+        try {
+            if (!await props.onModelSelect(nextModel)) return;
+            if (active || await ipcApi.request("ai.agent.orchestrator.get", { sessionId })) {
+                await clearMode();
+                window.dispatchEvent(new Event("cherry:orchestrator:change"));
+            }
+        } catch (error) {
+            toast.errorFromException(error);
+        } finally {
+            setChanging(false);
+        }
+    };
     const apply = async (profile) => {
         if (changing || !canChangeModel) return;
         setChanging(true);
@@ -57,8 +77,7 @@ function WorkOrchestratorSession(props) {
                 if (active?.previous && active.previous !== model?.id) {
                     if (!await updateSession({ id: sessionId, model: active.previous }, { showSuccessToast: false })) return;
                 }
-                await ipcApi.request("ai.agent.orchestrator.set", { sessionId, mode: null });
-                setActive(null);
+                await clearMode();
             } else {
                 if (!profile.planner || !profile.executor) {
                     setDraft(profile);
@@ -101,6 +120,7 @@ function WorkOrchestratorSession(props) {
     ];
     const selector = (0, import_jsx_runtime.jsx)(ModelControl, {
         ...props,
+        onModelSelect: selectPlainModel,
         orchestratorActive: enabled,
         orchestratorAction: {
             label: activeLabel ? "Orchestrator · " + activeLabel : "Orchestrator",
@@ -147,6 +167,29 @@ function WorkOrchestratorSession(props) {
 '''
 
 
+def _patch_model_select_result(source):
+    start = '\tconst handleModelSelect = (0, import_react.useCallback)(async (nextModel) => {\n'
+    end = '\n\t}, ['
+    if source.count(start) != 1:
+        raise ValueError("Expected one Work model selection callback")
+    prefix, _, rest = source.partition(start)
+    callback, closing, suffix = rest.partition(end)
+    if not closing:
+        raise ValueError("Cannot locate the end of the Work model selection callback")
+    guard = '\t\tif (!agent || !canChangeModel || !nextModel || nextModel.id === model?.id) return;'
+    new_guard = '\t\tif (!agent || !canChangeModel || !nextModel) return false;\n\t\tif (nextModel.id === model?.id) return true;'
+    failure = '\t\t\treturn;\n\t\t}\n\t\tif (pendingReasoningEdit'
+    new_failure = failure.replace('return;', 'return false;')
+    success = '\t\tsetReasoningOverride((current) => current?.agentId === agent.id && current.version === version ? null : current);'
+    new_success = success + '\n\t\treturn true;'
+    if all(part in callback for part in (new_guard, new_failure, new_success)):
+        return source
+    callback = replace_once(callback, guard, new_guard)
+    callback = replace_once(callback, failure, new_failure)
+    callback = replace_once(callback, success, new_success)
+    return prefix + start + callback + closing + suffix
+
+
 def patch_work(source):
     import_anchor = 'import { t as ConfirmDialog } from "./confirm-dialog-j648D4mp.js";'
     source = replace_once(source, import_anchor, import_anchor + '\n' + PROFILE_IMPORTS + '\nimport { i as OrcDialogDescription, r as OrcDialogContent, s as OrcDialogTitle, t as OrcDialog } from "./dialog-DY3mU1sa.js";')
@@ -155,7 +198,8 @@ def patch_work(source):
     source = replace_once(source, needle, '(0, import_jsx_runtime.jsx)(WorkOrchestratorControl, { ...props, key: props.sessionId }),')
     source = replace_once(source, 'onModelSelect, modelFilter }) {', 'onModelSelect, modelFilter, orchestratorActive, orchestratorAction }) {')
     source = replace_once(source, 'const modelLabel = model ?', 'const modelLabel = orchestratorActive ? `Orchestrator · ${model.name}` : model ?')
-    return replace_once(source, 'onSelect: onModelSelect,', 'onSelect: onModelSelect,\n\t\tcherryOrchestratorAction: orchestratorAction,')
+    source = replace_once(source, 'onSelect: onModelSelect,', 'onSelect: onModelSelect,\n\t\tcherryOrchestratorAction: orchestratorAction,')
+    return _patch_model_select_result(source)
 
 
 def patch_model_menu(source):
@@ -219,7 +263,7 @@ function cherryOrchestratorCheckModel(id) {
 function cherryOrchestratorValidate(sessionId, mode) {
     const session = require_apiGateway.agentSessionService.getById(sessionId);
     const agent = session?.agentId ? require_apiGateway.agentService.getAgent(session.agentId) : null;
-    if (agent?.type !== "pi-durable" || agent.disabledTools?.some((id) => normalizePiDisabledToolId(id) === "subagent")) {
+    if (mode && (agent?.type !== "pi-durable" || agent.disabledTools?.some((id) => normalizePiDisabledToolId(id) === "subagent"))) {
         throw new Error("Orchestrator 需要支持原生子任务的 Pi Durable 会话。");
     }
     if (require_Application.application.get("AgentSessionRuntimeService").isSessionBusy(sessionId)) {
@@ -273,6 +317,14 @@ def _upgrade_profile_block(source, start, end, updated, previous_hashes):
     return prefix + updated + suffix
 
 
+DISPATCH_EXECUTOR = '''orchestratorExecutor: (thread) => {
+            if (String(thread) !== String(options.root())) return;
+            const executor = options.orchestratorMode?.()?.executor;
+            if (executor) cherryOrchestratorCheckModel(executor);
+            return executor;
+        },'''
+
+
 def patch_session_profiles_main(source):
     source = _upgrade_profile_block(
         source, "\nfunction cherryOrchestratorPath(name) {", r'].join("\n");' + "\n",
@@ -281,8 +333,15 @@ def patch_session_profiles_main(source):
             "1661a8170bebb25f7cc029defa802e43832b05643375b301438e6e56965f75f6",
             "1ff05bf31f03c6ce33dbc39c9e3229bad31708f79e2c4441459080a6f0080483",
             "53293bb8f394789f7a116d3bb7c01285849838a34f40b2f9b2bde90ed2ba0730",
+            "4d9d8ea38bbd877007203e2f2a1de6a635d4a036151ac2eb164fb6b94a4960c0",
         ),
     )
+    old_check = "                    if (active) cherryOrchestratorCheckModel(active.executor);\n"
+    if old_check in source:
+        source = replace_once(source, old_check, "")
+        source = replace_once(source, "orchestratorExecutor: (thread) => String(thread) === String(options.root()) ? options.orchestratorMode?.()?.executor : void 0,", DISPATCH_EXECUTOR)
+    if source.count(DISPATCH_EXECUTOR) != 1:
+        raise ValueError("Unrecognized Orchestrator executor dispatch")
     if '"ai.agent.orchestrator.presets"' in source:
         source = replace_once(source, '''    "ai.agent.orchestrator.presets": require_apiGateway.defineRoute({ input: zod.undefined(), output: zod.custom() }),
 ''', "")
@@ -296,10 +355,14 @@ def patch_session_profiles_main(source):
 
 def patch_session_profiles_work(source):
     end = "\nfunction AgentConversationControls(props) {"
-    return _upgrade_profile_block(
+    source = _upgrade_profile_block(
         source, "\n// Orchestrator for the current Work conversation.", end,
-        WORK_CONTROL + end, ("65fc3ef76105916f320b329a9ca2effeb6afa97836e7f1520820b743956c3d67",),
+        WORK_CONTROL + end, (
+            "65fc3ef76105916f320b329a9ca2effeb6afa97836e7f1520820b743956c3d67",
+            "312ad7893ebc0589d390810146d7768ed4d30e9244e846a4b20885ad826719c5",
+        ),
     )
+    return _patch_model_select_result(source)
 
 
 def patch_main(source):
@@ -382,7 +445,6 @@ def patch_main(source):
                 const mode = cherryOrchestratorMode(this.input.sessionId);
                 if (root.orchestratorMode || mode) {
                     const active = !input.headless && mode?.planner === root.input.modelId ? mode : null;
-                    if (active) cherryOrchestratorCheckModel(active.executor);
                     root.orchestratorMode = active;
                     await this.handle.durable.configure(active ? {
                         ...root.agent,
@@ -395,7 +457,7 @@ def patch_main(source):
     needle = '\t\t\t\tinput,\n\t\t\t\troot: () => require_apiGateway.runtimeId(this.roots.get(context.id)?.context.nativeThreadId'
     source = replace_once(source, needle, '\t\t\t\tinput,\n\t\t\t\torchestratorMode: () => this.roots.get(context.id)?.orchestratorMode,\n\t\t\t\troot: () => require_apiGateway.runtimeId(this.roots.get(context.id)?.context.nativeThreadId')
     needle = '\tconst host = {\n\t\t...createPiInteractionPorts(options),'
-    source = replace_once(source, needle, needle + '\n\t\torchestratorExecutor: (thread) => String(thread) === String(options.root()) ? options.orchestratorMode?.()?.executor : void 0,')
+    source = replace_once(source, needle, needle + '\n\t\t' + DISPATCH_EXECUTOR)
     needle = '\t\t\tverifier: { verify: (request, signal) => host(request.thread).verifier.verify(request, signal) },'
     source = replace_once(source, needle, needle + '\n\t\t\torchestratorExecutor: (thread) => host(thread).orchestratorExecutor(thread),')
     needle = 'objectTransports: gateway.createAgentObjectTransports({\n\t\t\t\t\t...input,'
