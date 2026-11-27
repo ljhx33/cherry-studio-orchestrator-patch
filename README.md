@@ -16,6 +16,8 @@ An independent macOS patch for Cherry Studio 2.2.3 that adds a planner/executor 
 - **工作 → Pi Durable 对话 → 模型菜单 → Orchestrator**。选默认或最近组合，也可以用「自定义本次对话」调整两个模型及档位。
 - 用「切回单模型」关闭当前对话的编排。任务运行中请先等该轮结束。
 
+开启 Orchestrator 后，Agent Team 仍可使用。它通过 Cherry 原生 `subagent` 一次派发多项独立任务时，这批任务并行使用当前对话的执行器模型。规划模型收到整批结果后再复核。只有需要前一项结果的任务才分批派发。
+
 ## 升级与恢复
 
 `orchestrator.json` 储存在 Cherry 用户数据目录，保存默认值、最近组合和对话配置。应用重启会读取此文件。官方更新会替换应用，更新后的程序需要对应版本的补丁才能显示编排入口。兼容检查遇到未知版本或不匹配的构建时会停止安装。
