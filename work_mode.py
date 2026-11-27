@@ -1,5 +1,7 @@
 """Patch the Work composer and its Pi Durable runtime in Cherry Studio 2.2.3."""
 
+from hashlib import sha256
+
 from profile_ui import IMPORTS as PROFILE_IMPORTS, PROFILE_EDITOR_SOURCE
 
 
@@ -19,7 +21,7 @@ function WorkOrchestratorControl(props) {
 function WorkOrchestratorSession(props) {
     const { sessionId, model, canChangeModel } = props;
     const [active, setActive] = (0, import_react.useState)(null);
-    const [presets, setPresets] = (0, import_react.useState)({ defaults: {}, recent: [] });
+    const [defaults, setDefaults] = (0, import_react.useState)({});
     const [draft, setDraft] = (0, import_react.useState)(null);
     const [loaded, setLoaded] = (0, import_react.useState)(false);
     const [changing, setChanging] = (0, import_react.useState)(false);
@@ -29,11 +31,11 @@ function WorkOrchestratorSession(props) {
         let current = true;
         const refresh = () => Promise.all([
             ipcApi.request("ai.agent.orchestrator.get", { sessionId }),
-            ipcApi.request("ai.agent.orchestrator.presets")
-        ]).then(([mode, choices]) => {
+            ipcApi.request("ai.agent.orchestrator.defaults")
+        ]).then(([mode, defaultProfile]) => {
             if (current) {
                 setActive(mode);
-                setPresets(choices);
+                setDefaults(defaultProfile);
                 setLoaded(true);
             }
         }).catch((error) => {
@@ -90,20 +92,18 @@ function WorkOrchestratorSession(props) {
         return [name, effort, tier, speed].filter(Boolean).join(" · ");
     };
     const namePair = (profile) => [roleLabel(profile, "planner"), roleLabel(profile, "executor")].filter(Boolean).join(" + ");
-    const defaultLabel = namePair(presets.defaults);
+    const defaultLabel = namePair(defaults);
+    const activeLabel = enabled ? namePair(active) : "";
     const actions = [
-        { label: defaultLabel ? "默认 · " + defaultLabel : "使用默认组合", onClick: () => apply(presets.defaults) },
-        ...presets.recent.filter((item) => namePair(item) && namePair(item) !== defaultLabel).slice(0, 3).map((item) => ({
-            label: namePair(item), onClick: () => apply(item)
-        })),
-        { label: "自定义本次对话", onClick: () => setDraft({ ...(enabled ? active : presets.defaults) }) },
+        { label: defaultLabel ? "默认 · " + defaultLabel : "使用默认组合", onClick: () => apply(defaults) },
+        { label: "自定义本次对话", onClick: () => setDraft({ ...(enabled ? active : defaults) }) },
         ...(enabled ? [{ label: "切回单模型", onClick: () => apply(null) }] : [])
     ];
     const selector = (0, import_jsx_runtime.jsx)(ModelControl, {
         ...props,
         orchestratorActive: enabled,
         orchestratorAction: {
-            label: enabled ? "Orchestrator · " + roleLabel(active, "planner") : "Orchestrator",
+            label: activeLabel ? "Orchestrator · " + activeLabel : "Orchestrator",
             disabled: !loaded || changing || !canChangeModel,
             choices: actions
         }
@@ -188,12 +188,13 @@ function cherryOrchestratorPath(name) {
 function cherryOrchestratorState() {
     try {
         const state = JSON.parse(node_fs.default.readFileSync(cherryOrchestratorPath("orchestrator.json"), "utf8"));
-        return { ...state, recent: state.recent ?? [] };
+        delete state.recent;
+        return state;
     } catch (error) {
         if (error.code !== "ENOENT") throw error;
         const legacy = cherryOrchestratorPath("cache.json");
         const cache = node_fs.default.existsSync(legacy) ? JSON.parse(node_fs.default.readFileSync(legacy, "utf8")) : {};
-        return { defaults: cache["agent.orchestrator.defaults"] ?? {}, sessions: cache["agent.orchestrator.sessions"] ?? {}, recent: [] };
+        return { defaults: cache["agent.orchestrator.defaults"] ?? {}, sessions: cache["agent.orchestrator.sessions"] ?? {} };
     }
 }
 function cherryOrchestratorSave(state) {
@@ -233,13 +234,8 @@ function cherryOrchestratorSet({ sessionId, mode }) {
     cherryOrchestratorValidate(sessionId, mode);
     const state = cherryOrchestratorState();
     const { sessions } = state;
-    if (mode) {
-        sessions[sessionId] = mode;
-        const { previous, ...profile } = mode;
-        const signature = (item) => JSON.stringify(Object.keys(item).sort().map((key) => [key, item[key]]));
-        const current = signature(profile);
-        state.recent = [profile, ...state.recent.filter((item) => signature(item) !== current)].slice(0, 5);
-    } else delete sessions[sessionId];
+    if (mode) sessions[sessionId] = mode;
+    else delete sessions[sessionId];
     cherryOrchestratorSave(state);
     return mode;
 }
@@ -278,12 +274,53 @@ def patch_planner_prompt(source):
     return prefix + start + replace_once(prompt, previous, parallel) + separator + suffix
 
 
+def _upgrade_profile_block(source, start, end, updated, previous_hashes):
+    if source.count(start) != 1:
+        raise ValueError("Expected one Orchestrator profile block")
+    prefix, _, rest = source.partition(start)
+    body, closing, suffix = rest.partition(end)
+    previous = start + body + closing
+    if previous == updated:
+        return source
+    if not closing or sha256(previous.encode()).hexdigest() not in previous_hashes:
+        raise ValueError("Unrecognized Orchestrator profile block")
+    return prefix + updated + suffix
+
+
+def patch_session_profiles_main(source):
+    # These are the two published variants of the injected helpers, before and
+    # after the planner's parallel-assignment prompt update.
+    source = _upgrade_profile_block(
+        source, "\nfunction cherryOrchestratorPath(name) {", r'].join("\n");' + "\n",
+        patch_planner_prompt(MODE_HELPERS), (
+            "0ee4be09239e4abb6a2d341252b3713bcd6dd3b0ffe66e7060f3f356a7218ffb",
+            "1661a8170bebb25f7cc029defa802e43832b05643375b301438e6e56965f75f6",
+        ),
+    )
+    if '"ai.agent.orchestrator.presets"' in source:
+        source = replace_once(source, '''    "ai.agent.orchestrator.presets": require_apiGateway.defineRoute({ input: zod.undefined(), output: zod.custom() }),
+''', "")
+        source = replace_once(source, '''    "ai.agent.orchestrator.presets": () => {
+        const { defaults, recent } = cherryOrchestratorState();
+        return { defaults, recent };
+    },
+''', "")
+    return source
+
+
+def patch_session_profiles_work(source):
+    end = "\nfunction AgentConversationControls(props) {"
+    return _upgrade_profile_block(
+        source, "\n// Orchestrator for the current Work conversation.", end,
+        WORK_CONTROL + end, ("65fc3ef76105916f320b329a9ca2effeb6afa97836e7f1520820b743956c3d67",),
+    )
+
+
 def patch_main(source):
     source = replace_once(source, 'var PiDurableRuntimeConnection = class {', patch_planner_prompt(MODE_HELPERS) + '\nvar PiDurableRuntimeConnection = class {')
     first_route = '\t"ai.agent.create": require_apiGateway.defineRoute({'
     schemas = r'''
     "ai.agent.orchestrator.defaults": require_apiGateway.defineRoute({ input: zod.undefined(), output: zod.custom() }),
-    "ai.agent.orchestrator.presets": require_apiGateway.defineRoute({ input: zod.undefined(), output: zod.custom() }),
     "ai.agent.orchestrator.defaults.set": require_apiGateway.defineRoute({
         input: zod.strictObject({
             key: zod.enum(["planner", "executor", "plannerSpeed", "executorSpeed", "plannerReasoning", "executorReasoning", "plannerFast", "executorFast"]),
@@ -328,10 +365,6 @@ def patch_main(source):
     first_handler = '\t"ai.agent.create": require_apiGateway.createAgent,'
     source = replace_once(source, first_handler, '''
     "ai.agent.orchestrator.defaults": () => cherryOrchestratorState().defaults,
-    "ai.agent.orchestrator.presets": () => {
-        const { defaults, recent } = cherryOrchestratorState();
-        return { defaults, recent };
-    },
     "ai.agent.orchestrator.defaults.set": ({ key, id }) => {
         const state = cherryOrchestratorState();
         if (key === "planner" || key === "executor") {

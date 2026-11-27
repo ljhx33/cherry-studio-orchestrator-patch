@@ -9,16 +9,33 @@ import subprocess
 import sys
 
 from asar_patch import archive_paths, read_archive_assets, replace_archive
+from coordination_backend import patch_coordination_backend
+from coordination_ui import patch_coordination_ui
 from settings import patch_settings
-from work_mode import patch_main, patch_behavior, patch_work, patch_model_menu, patch_planner_prompt
+from work_mode import (
+    patch_behavior,
+    patch_main,
+    patch_model_menu,
+    patch_session_profiles_main,
+    patch_session_profiles_work,
+    patch_work,
+)
 
 MAIN_ASSET = "out/main/main.js"
+WORK_ASSET = "out/renderer/assets/useAgentChatRuntimeState-Bg-TNdFt.js"
+MESSAGE_ASSET = "out/renderer/assets/imageActionBus-BZfNn9cr.js"
+ORCHESTRATOR_MARKER = b"ai.agent.orchestrator.validate"
 PATCHES = {
     MAIN_ASSET: patch_main,
     "node_modules/@cherrystudio/agent-behavior/dist/index.mjs": patch_behavior,
     "out/renderer/assets/ModelSettings-BQbDUQL7.js": patch_settings,
     "out/renderer/assets/ModelSelector-BoOOzhJJ.js": patch_model_menu,
-    "out/renderer/assets/useAgentChatRuntimeState-Bg-TNdFt.js": patch_work,
+    WORK_ASSET: patch_work,
+}
+UPDATES = {
+    MAIN_ASSET: lambda source: patch_coordination_backend(patch_session_profiles_main(source)),
+    WORK_ASSET: patch_session_profiles_work,
+    MESSAGE_ASSET: patch_coordination_ui,
 }
 RENDERER_DIR = "out/renderer/assets/"
 RENDERER_REFERENCES = (
@@ -37,7 +54,7 @@ def resolve_renderer_assets(archive):
     """Resolve the hashed names for the Work and Settings modules."""
     names = [name.removeprefix(RENDERER_DIR) for name in archive_paths(archive)
              if name.startswith(RENDERER_DIR)]
-    references = (*RENDERER_REFERENCES, *(Path(name).name for name in PATCHES
+    references = (*RENDERER_REFERENCES, *(Path(name).name for name in PATCHES.keys() | UPDATES.keys()
                                          if name.startswith(RENDERER_DIR)))
     resolved = {}
     for reference in references:
@@ -53,30 +70,33 @@ def resolve_renderer_assets(archive):
 
 def build_replacements(archive):
     main = read_archive_assets(archive, [MAIN_ASSET])[MAIN_ASSET]
-    if b"ai.agent.orchestrator.presets" in main:
-        updated = patch_planner_prompt(main.decode()).encode()
-        return {} if updated == main else {MAIN_ASSET: updated}
+    initial_patches = {} if ORCHESTRATOR_MARKER in main else PATCHES
+    targets = dict.fromkeys((*initial_patches, *UPDATES))
 
     resolved = resolve_renderer_assets(archive)
     destination = {path: RENDERER_DIR + resolved[Path(path).name]
-                   if path.startswith(RENDERER_DIR) else path for path in PATCHES}
+                   if path.startswith(RENDERER_DIR) else path for path in targets}
     assets = read_archive_assets(archive, (path for path in destination.values() if path != MAIN_ASSET))
     assets[MAIN_ASSET] = main
     replacements = {}
-    for source, patch in PATCHES.items():
-        target = destination[source]
+    for source, target in destination.items():
         chunk = assets[target].decode()
-        if source.startswith(RENDERER_DIR):
+        is_renderer = source.startswith(RENDERER_DIR)
+        if is_renderer:
             # Use canonical import names for stable anchors, then restore the
             # target build's actual import paths in the patched chunk.
             for reference, name in resolved.items():
                 chunk = chunk.replace(f'"./{name}"', f'"./{reference}"')
-            chunk = patch(chunk)
+        if source in initial_patches:
+            chunk = initial_patches[source](chunk)
+        if source in UPDATES:
+            chunk = UPDATES[source](chunk)
+        if is_renderer:
             for reference, name in resolved.items():
                 chunk = chunk.replace(f'"./{reference}"', f'"./{name}"')
-        else:
-            chunk = patch(chunk)
-        replacements[target] = chunk.encode()
+        updated = chunk.encode()
+        if updated != assets[target]:
+            replacements[target] = updated
     return replacements
 
 
