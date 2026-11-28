@@ -40,33 +40,132 @@ function WorkSessionSpeedControl({ sessionId, locked, native }) {
     }, [sessionId]);
     if (mode === undefined) return null;
     if (mode?.planner !== native.model.id) return (0, import_jsx_runtime.jsx)(ModelSpeedControl, native);
+    return (0, import_jsx_runtime.jsx)(WorkRolePopup, { mode, sessionId, locked, nativeModel: native.model, onSaved: setMode });
+}
+const WORK_EFFORT_LABELS = { default: "模型默认", none: "关闭", auto: "自动", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "超高", max: "最高", ultra: "极深" };
+const WORK_TIER_LABELS = { standard: "标准", auto: "自动", fast: "快速", ultrafast: "极速", flex: "弹性" };
+function WorkRoleDepth({ model, selected, disabled, save }) {
+    const jsx = import_jsx_runtime.jsx;
+    const labels = WORK_EFFORT_LABELS;
+    const available = orcThinkingOptions(model) ?? [];
+    const levels = Object.keys(labels).filter((value) => available.includes(value) && !["default", "none", "auto"].includes(value));
+    const [preview, setPreview] = (0, import_react.useState)(null);
+    if (available.length <= 1) return null;
+    const selectedEffort = available.includes(selected) ? selected : "default";
+    const effort = preview ?? selectedEffort;
+    const defaultLevel = levels.indexOf(model.reasoning?.defaultEffort);
+    const currentIndex = levels.includes(effort) ? levels.indexOf(effort) : Math.max(0, defaultLevel);
+    const choices = available.filter((value) => levels.length < 2 || !levels.includes(value));
+    if (levels.length > 1) choices.push("manual");
+    const manualLevel = levels.includes(effort) ? effort : levels[currentIndex];
+    return jsx("section", { className: "space-y-2", children: [
+        jsx("div", { className: "flex items-center justify-between gap-2", children: [
+            jsx("span", { className: "font-medium", children: "思考深度" }),
+            jsx("span", { className: "text-muted-foreground", children: labels[effort] ?? effort })
+        ] }),
+        levels.length > 1 && jsx("div", { children: [
+            jsx(OrcDepthSlider, {
+                value: [currentIndex], min: 0, max: levels.length - 1, step: 1, size: "lg", disabled,
+                getThumbAriaLabel: () => "思考深度", getThumbAriaValueText: (index) => labels[levels[index]],
+                onValueChange: ([index]) => setPreview(levels[index]),
+                onValueCommit: ([index]) => { save("Reasoning", levels[index]); setPreview(null); },
+                className: "h-7"
+            }),
+            jsx("div", { className: "flex items-center justify-between text-muted-foreground", children: [
+                jsx("span", { children: "浅 · 较快作答" }), jsx("span", { children: "深 · 更多推理" })
+            ] })
+        ] }),
+        jsx("div", { className: "flex flex-wrap gap-1", children: choices.map((value) => jsx(Button, {
+            size: "sm", variant: (value === effort || value === "manual" && levels.includes(effort)) ? "secondary" : "ghost", type: "button", disabled,
+            "aria-pressed": value === effort || value === "manual" && levels.includes(effort),
+            onClick: () => save("Reasoning", value === "manual" ? manualLevel : value),
+            className: "h-6 px-2 text-xs", children: value === "manual" ? "手动" : labels[value] ?? value
+        }, value)) })
+    ] });
+}
+function WorkRoleSettings({ role, mode, nativeModel, disabled, save }) {
+    const jsx = import_jsx_runtime.jsx;
+    const { models = [] } = orcUseModels({ enabled: true }, { fetchEnabled: true });
+    const modelId = mode[role];
+    const model = nativeModel.id === modelId ? nativeModel : models.find((item) => item.id === modelId);
+    const tiers = model?.requestControls?.serviceTier?.options ?? [];
+    const tierLabels = WORK_TIER_LABELS;
+    const selectedTier = model && resolveSupportedServiceTier(model, mode[role + "Speed"] ?? "standard");
+    return jsx("div", { className: "space-y-3", children: [
+        jsx("div", { className: "font-semibold", style: { overflowWrap: "anywhere" }, children: model?.name || modelId }),
+        model && jsx(WorkRoleDepth, { model, selected: mode[role + "Reasoning"], disabled, save }, modelId),
+        model?.supportsFastMode === true && jsx("div", {
+            className: "flex items-center justify-between border-t pt-3", children: [
+                jsx("span", { className: "font-medium", children: "加速" }),
+                jsx("div", { className: "flex items-center gap-2", children: [
+                    jsx("span", { className: "text-muted-foreground", children: mode[role + "Fast"] ? "已开启" : "已关闭" }),
+                    jsx(Switch, { size: "sm", checked: mode[role + "Fast"] === true, disabled,
+                        "aria-label": "加速", onCheckedChange: (value) => save("Fast", value) })
+                ] })
+            ]
+        }),
+        tiers.length > 0 && jsx("div", { className: "space-y-2 border-t pt-3", children: [
+            jsx("span", { className: "font-medium", children: "服务档位" }),
+            jsx("div", { className: "flex flex-wrap gap-1", children: tiers.map((tier) => jsx(Button, {
+                size: "sm", variant: tier === selectedTier ? "secondary" : "ghost", type: "button",
+                disabled, "aria-pressed": tier === selectedTier, onClick: () => save("Speed", tier),
+                className: "h-7 px-2 text-xs", children: tierLabels[tier] ?? tier
+            }, tier)) })
+        ] }),
+        (!model || (!orcThinkingOptions(model)?.length && !tiers.length && !model.supportsFastMode)) &&
+            jsx("span", { className: "text-muted-foreground", children: model ? "此模型使用固定档位。" : "暂时无法读取此模型的档位。" })
+    ] });
+}
+function WorkRolePopup({ mode, sessionId, locked, nativeModel, onSaved }) {
+    const jsx = import_jsx_runtime.jsx;
+    const [role, setRole] = (0, import_react.useState)("planner");
+    const [saving, setSaving] = (0, import_react.useState)(false);
+    const pending = (0, import_react.useRef)(false);
     const save = async (key, value) => {
-        if (locked) return;
+        if (locked || pending.current) return;
+        pending.current = true;
+        setSaving(true);
         try {
-            await ipcApi.request("ai.agent.orchestrator.plannerControl", { sessionId, planner: native.model.id, key, value });
+            const saved = await ipcApi.request("ai.agent.orchestrator.roleControl", { sessionId, role, modelId: mode[role], key, value });
+            onSaved(saved);
         } catch (error) {
             toast.errorFromException(error);
         } finally {
+            pending.current = false;
+            setSaving(false);
             window.dispatchEvent(new Event("cherry:orchestrator:change"));
         }
     };
-    const label = "规划模型 · " + native.model.name;
-    return (0, import_jsx_runtime.jsxs)("fieldset", {
-        disabled: locked, title: label, "aria-label": label,
-        className: "inline-flex items-center gap-0.5 border-0 p-0 disabled:opacity-60",
-        children: [
-            (0, import_jsx_runtime.jsx)("span", { className: "text-xs text-muted-foreground", children: "规划" }),
-            (0, import_jsx_runtime.jsx)(ModelSpeedControl, {
-                model: native.model,
-                reasoningEffort: mode.plannerReasoning ?? "default",
-                serviceTier: mode.plannerSpeed ?? "standard",
-                fastMode: mode.plannerFast === true,
-                onReasoningEffortChange: (value) => save("plannerReasoning", value ?? "default"),
-                onServiceTierChange: (value) => save("plannerSpeed", value ?? "standard"),
-                onFastModeChange: (value) => save("plannerFast", Boolean(value))
-            }, locked ? "locked" : "editable")
-        ]
-    });
+    const plannerEfforts = orcThinkingOptions(nativeModel) ?? [];
+    const effectiveEffort = resolveSupportedReasoningEffort(nativeModel, mode.plannerReasoning);
+    const plannerTiers = nativeModel.requestControls?.serviceTier?.options ?? [];
+    const effectiveTier = resolveSupportedServiceTier(nativeModel, mode.plannerSpeed ?? "standard");
+    const summary = ["规划"];
+    if (plannerEfforts.length > 1) summary.push(effectiveEffort === "default" ? "默认" : WORK_EFFORT_LABELS[effectiveEffort]);
+    if (plannerTiers.length && (effectiveTier !== "standard" || plannerEfforts.length <= 1)) summary.push(WORK_TIER_LABELS[effectiveTier]);
+    if (nativeModel.supportsFastMode && mode.plannerFast) summary.push("加速");
+    if (summary.length === 1) summary.push("档位");
+    return jsx(Popover, { onOpenChange: (open) => { if (open) setRole("planner"); }, children: [
+        jsx(PopoverTrigger, { asChild: true, children: jsx(Button, {
+            variant: "ghost", size: "sm", type: "button", className: "h-7 gap-1 rounded-md px-1.5 text-muted-foreground text-xs",
+            "aria-label": "角色档位", title: "调整规划或执行器的档位", children: [
+                jsx(Gauge, { size: 14 }), jsx("span", { className: "truncate", children: summary.join(" · ") }), jsx(ChevronDown, { size: 13 })
+            ]
+        }) }),
+        jsx(PopoverContent, { side: "top", align: "end", sideOffset: 8, "aria-label": "角色档位",
+            className: "w-72 overflow-y-auto rounded-lg p-3 text-xs shadow-xl",
+            collisionPadding: 8, style: { maxHeight: "var(--radix-popover-content-available-height)", maxWidth: "calc(100vw - 16px)" },
+            children: jsx(OrcRoleTabs, { value: role, onValueChange: setRole, className: "space-y-3", children: [
+                jsx(OrcRoleTabsList, { "aria-label": "模型角色", className: "w-full", children:
+                    ["planner", "executor"].map((value) => jsx(OrcRoleTab, {
+                        value, disabled: saving, className: "flex-1", children: value === "planner" ? "规划" : "执行器"
+                    }, value)) }),
+                jsx(OrcRoleTabContent, { value: role, children: jsx(WorkRoleSettings, {
+                    role, mode, nativeModel, save, disabled: locked || saving
+                }, role) }, role)
+            ] })
+        })
+    ] });
 }
 function WorkOrchestratorControl(props) {
     if (props.agent?.type !== "pi-durable" || !props.sessionId) return (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [(0, import_jsx_runtime.jsx)(ModelControl, props), props.plainTier] });
@@ -408,31 +507,44 @@ def patch_session_profiles_main(source):
         return { defaults, recent };
     },
 ''', "")
-    if '"ai.agent.orchestrator.plannerControl"' not in source:
-        route = '    "ai.agent.orchestrator.get": require_apiGateway.defineRoute({'
-        source = replace_once(source, route, '''    "ai.agent.orchestrator.plannerControl": require_apiGateway.defineRoute({
+    route = '    "ai.agent.orchestrator.get": require_apiGateway.defineRoute({'
+    handler = '    "ai.agent.orchestrator.get": ({ sessionId }) => cherryOrchestratorMode(sessionId),'
+    # v0.1.2 used a planner-only IPC. Recognize the exact released blocks.
+    if '"ai.agent.orchestrator.plannerControl"' in source:
+        source = _upgrade_profile_block(
+            source, '    "ai.agent.orchestrator.plannerControl": require_apiGateway.defineRoute({',
+            route, route, ("d69333ac290402b2ab6784e10fce20cc96a1badc7145b8ed9ddcc4422bfb1a8d",),
+        )
+        source = _upgrade_profile_block(
+            source, '    "ai.agent.orchestrator.plannerControl": ({ sessionId, planner, key, value }) => {',
+            handler, handler, ("cfcda7d90a53de0561d31f940551344eba0e21e964fef57517f88dffb39fe4c3",),
+        )
+    role_route = '''    "ai.agent.orchestrator.roleControl": require_apiGateway.defineRoute({
         input: zod.strictObject({
-            sessionId: zod.string().uuid(), planner: zod.string().min(1),
-            key: zod.enum(["plannerReasoning", "plannerSpeed", "plannerFast"]),
-            value: zod.union([zod.string(), zod.boolean()])
+            sessionId: zod.string().uuid(), role: zod.enum(["planner", "executor"]), modelId: zod.string().min(1),
+            key: zod.enum(["Reasoning", "Speed", "Fast"]), value: zod.union([zod.string(), zod.boolean()])
         }), output: zod.custom()
     }),
-''' + route)
-        handler = '    "ai.agent.orchestrator.get": ({ sessionId }) => cherryOrchestratorMode(sessionId),'
-        source = replace_once(source, handler, '''    "ai.agent.orchestrator.plannerControl": ({ sessionId, planner, key, value }) => {
+'''
+    role_handler = '''    "ai.agent.orchestrator.roleControl": ({ sessionId, role, modelId, key, value }) => {
         const state = cherryOrchestratorState();
         const mode = state.sessions[sessionId];
-        if (mode?.planner !== planner) throw new Error("当前会话的规划模型已切换，请重新选择档位。");
+        if (mode?.[role] !== modelId) throw new Error("当前会话的模型已切换，请重新选择档位。");
         if (require_Application.application.get("AgentSessionRuntimeService").isSessionBusy(sessionId)) {
-            throw new Error("请等当前任务结束后再调整规划模型档位。");
+            throw new Error("请等当前任务结束后再调整模型档位。");
         }
-        const schema = key === "plannerReasoning" ? require_file$4.ReasoningEffortOptionSchema
-            : key === "plannerSpeed" ? require_model.ServiceTierSelectionSchema : zod.boolean();
-        mode[key] = schema.parse(value);
+        const schema = key === "Reasoning" ? require_file$4.ReasoningEffortOptionSchema
+            : key === "Speed" ? require_model.ServiceTierSelectionSchema : zod.boolean();
+        mode[role + key] = schema.parse(value);
         cherryOrchestratorSave(state);
         return mode;
     },
-''' + handler)
+'''
+    if '"ai.agent.orchestrator.roleControl"' not in source:
+        source = replace_once(source, route, role_route + route)
+        source = replace_once(source, handler, role_handler + handler)
+    elif source.count(role_route) != 1 or source.count(role_handler) != 1:
+        raise ValueError("Unrecognized Orchestrator role control")
     return source
 
 
@@ -441,11 +553,17 @@ def patch_session_profiles_work(source):
     source = _upgrade_profile_block(
         source, "\n// Orchestrator for the current Work conversation.", end,
         WORK_CONTROL + end, (
+            "edc8bb3c57189a574f2cf795bd329adf1c6120a8ff0a65674d7f90e20bb71bf2",
             "ecede435985fa7ca99a2b0278e635d01b88f73043e062b89eaa2c08945c048c2",
             "65fc3ef76105916f320b329a9ca2effeb6afa97836e7f1520820b743956c3d67",
             "312ad7893ebc0589d390810146d7768ed4d30e9244e846a4b20885ad826719c5",
         ),
     )
+    role_imports = '''import { t as orcThinkingOptions } from "./reasoning-CynWLeRQ.js";
+import { t as OrcDepthSlider } from "./slider-C3PHXg7A.js";
+import { t as OrcRoleTabs, r as OrcRoleTabsList, i as OrcRoleTab, n as OrcRoleTabContent } from "./tabs-BVgFzHUM.js";'''
+    if role_imports not in source:
+        source = replace_once(source, PROFILE_IMPORTS, PROFILE_IMPORTS + "\n" + role_imports)
     # The sender accessory lives outside the conversation model menu.
     original = '(ModelSpeedControl, {\n\t\t\tmodel,\n\t\t\treasoningEffort,'
     replacement = '(WorkPlannerSpeedControl, {\n\t\t\tsessionId, agentType: agent?.type, locked: isStreaming || !canChangeModel,\n\t\t\tmodel,\n\t\t\treasoningEffort,'

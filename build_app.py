@@ -40,6 +40,9 @@ UPDATES = {
 }
 RENDERER_DIR = "out/renderer/assets/"
 RENDERER_REFERENCES = (
+    "reasoning-CynWLeRQ.js",
+    "slider-C3PHXg7A.js",
+    "tabs-BVgFzHUM.js",
     "DefaultModelSelector-DcAT7H8T.js",
     "EditDialogShared-C_dFqPG5.js",
     "ModelSpeedControl-tZ4-d5HT.js",
