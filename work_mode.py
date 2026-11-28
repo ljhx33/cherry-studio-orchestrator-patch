@@ -14,8 +14,62 @@ def replace_once(source, needle, replacement):
 
 WORK_CONTROL = r'''
 // Orchestrator for the current Work conversation.
+function WorkPlannerSpeedControl({ sessionId, agentType, locked, ...native }) {
+    if (!sessionId || agentType !== "pi-durable") return (0, import_jsx_runtime.jsx)(ModelSpeedControl, native);
+    return (0, import_jsx_runtime.jsx)(WorkSessionSpeedControl, { sessionId, locked, native }, sessionId);
+}
+function WorkSessionSpeedControl({ sessionId, locked, native }) {
+    const [mode, setMode] = (0, import_react.useState)(undefined);
+    (0, import_react.useEffect)(() => {
+        let version = 0;
+        const refresh = async () => {
+            const requested = ++version;
+            try {
+                const current = await ipcApi.request("ai.agent.orchestrator.get", { sessionId });
+                if (requested === version) setMode(current);
+            } catch (error) {
+                if (requested === version) toast.errorFromException(error);
+            }
+        };
+        refresh();
+        window.addEventListener("cherry:orchestrator:change", refresh);
+        return () => {
+            ++version;
+            window.removeEventListener("cherry:orchestrator:change", refresh);
+        };
+    }, [sessionId]);
+    if (mode === undefined) return null;
+    if (mode?.planner !== native.model.id) return (0, import_jsx_runtime.jsx)(ModelSpeedControl, native);
+    const save = async (key, value) => {
+        if (locked) return;
+        try {
+            await ipcApi.request("ai.agent.orchestrator.plannerControl", { sessionId, planner: native.model.id, key, value });
+        } catch (error) {
+            toast.errorFromException(error);
+        } finally {
+            window.dispatchEvent(new Event("cherry:orchestrator:change"));
+        }
+    };
+    const label = "规划模型 · " + native.model.name;
+    return (0, import_jsx_runtime.jsxs)("fieldset", {
+        disabled: locked, title: label, "aria-label": label,
+        className: "inline-flex items-center gap-0.5 border-0 p-0 disabled:opacity-60",
+        children: [
+            (0, import_jsx_runtime.jsx)("span", { className: "text-xs text-muted-foreground", children: "规划" }),
+            (0, import_jsx_runtime.jsx)(ModelSpeedControl, {
+                model: native.model,
+                reasoningEffort: mode.plannerReasoning ?? "default",
+                serviceTier: mode.plannerSpeed ?? "standard",
+                fastMode: mode.plannerFast === true,
+                onReasoningEffortChange: (value) => save("plannerReasoning", value ?? "default"),
+                onServiceTierChange: (value) => save("plannerSpeed", value ?? "standard"),
+                onFastModeChange: (value) => save("plannerFast", Boolean(value))
+            }, locked ? "locked" : "editable")
+        ]
+    });
+}
 function WorkOrchestratorControl(props) {
-    if (props.agent?.type !== "pi-durable" || !props.sessionId) return (0, import_jsx_runtime.jsx)(ModelControl, props);
+    if (props.agent?.type !== "pi-durable" || !props.sessionId) return (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [(0, import_jsx_runtime.jsx)(ModelControl, props), props.plainTier] });
     return (0, import_jsx_runtime.jsx)(WorkOrchestratorSession, props);
 }
 function WorkOrchestratorSession(props) {
@@ -28,23 +82,26 @@ function WorkOrchestratorSession(props) {
     const { updateSession } = useUpdateSession();
     const { models = [] } = orcUseModels({ enabled: true }, { fetchEnabled: true });
     (0, import_react.useEffect)(() => {
-        let current = true;
-        const refresh = () => Promise.all([
-            ipcApi.request("ai.agent.orchestrator.get", { sessionId }),
-            ipcApi.request("ai.agent.orchestrator.defaults")
-        ]).then(([mode, defaultProfile]) => {
-            if (current) {
+        let version = 0;
+        const refresh = async () => {
+            const requested = ++version;
+            try {
+                const [mode, defaultProfile] = await Promise.all([
+                    ipcApi.request("ai.agent.orchestrator.get", { sessionId }),
+                    ipcApi.request("ai.agent.orchestrator.defaults")
+                ]);
+                if (requested !== version) return;
                 setActive(mode);
                 setDefaults(defaultProfile);
                 setLoaded(true);
+            } catch (error) {
+                if (requested === version) toast.errorFromException(error);
             }
-        }).catch((error) => {
-            if (current) toast.errorFromException(error);
-        });
+        };
         refresh();
         window.addEventListener("cherry:orchestrator:change", refresh);
         return () => {
-            current = false;
+            ++version;
             window.removeEventListener("cherry:orchestrator:change", refresh);
         };
     }, [sessionId]);
@@ -131,6 +188,7 @@ function WorkOrchestratorSession(props) {
     return (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, {
         children: [
             selector,
+            loaded && !enabled && props.plainTier,
             draft && (0, import_jsx_runtime.jsx)(OrcDialog, {
                 open: true,
                 onOpenChange: (open) => { if (!open && !changing) setDraft(null); },
@@ -350,6 +408,31 @@ def patch_session_profiles_main(source):
         return { defaults, recent };
     },
 ''', "")
+    if '"ai.agent.orchestrator.plannerControl"' not in source:
+        route = '    "ai.agent.orchestrator.get": require_apiGateway.defineRoute({'
+        source = replace_once(source, route, '''    "ai.agent.orchestrator.plannerControl": require_apiGateway.defineRoute({
+        input: zod.strictObject({
+            sessionId: zod.string().uuid(), planner: zod.string().min(1),
+            key: zod.enum(["plannerReasoning", "plannerSpeed", "plannerFast"]),
+            value: zod.union([zod.string(), zod.boolean()])
+        }), output: zod.custom()
+    }),
+''' + route)
+        handler = '    "ai.agent.orchestrator.get": ({ sessionId }) => cherryOrchestratorMode(sessionId),'
+        source = replace_once(source, handler, '''    "ai.agent.orchestrator.plannerControl": ({ sessionId, planner, key, value }) => {
+        const state = cherryOrchestratorState();
+        const mode = state.sessions[sessionId];
+        if (mode?.planner !== planner) throw new Error("当前会话的规划模型已切换，请重新选择档位。");
+        if (require_Application.application.get("AgentSessionRuntimeService").isSessionBusy(sessionId)) {
+            throw new Error("请等当前任务结束后再调整规划模型档位。");
+        }
+        const schema = key === "plannerReasoning" ? require_file$4.ReasoningEffortOptionSchema
+            : key === "plannerSpeed" ? require_model.ServiceTierSelectionSchema : zod.boolean();
+        mode[key] = schema.parse(value);
+        cherryOrchestratorSave(state);
+        return mode;
+    },
+''' + handler)
     return source
 
 
@@ -358,10 +441,24 @@ def patch_session_profiles_work(source):
     source = _upgrade_profile_block(
         source, "\n// Orchestrator for the current Work conversation.", end,
         WORK_CONTROL + end, (
+            "ecede435985fa7ca99a2b0278e635d01b88f73043e062b89eaa2c08945c048c2",
             "65fc3ef76105916f320b329a9ca2effeb6afa97836e7f1520820b743956c3d67",
             "312ad7893ebc0589d390810146d7768ed4d30e9244e846a4b20885ad826719c5",
         ),
     )
+    # The sender accessory lives outside the conversation model menu.
+    original = '(ModelSpeedControl, {\n\t\t\tmodel,\n\t\t\treasoningEffort,'
+    replacement = '(WorkPlannerSpeedControl, {\n\t\t\tsessionId, agentType: agent?.type, locked: isStreaming || !canChangeModel,\n\t\t\tmodel,\n\t\t\treasoningEffort,'
+    if replacement not in source:
+        source = replace_once(source, original, replacement)
+    # The optional ultrafast patch also renders a single-model tier selector.
+    plain_tier = '''props.sessionId && props.model?.requestControls?.serviceTier?.options.includes("ultrafast") && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WorkTierSelector, {
+\t\t\tsessionId: props.sessionId,
+\t\t\tmodel: props.model
+\t\t})'''
+    if 'function WorkTierSelector(' in source and 'plainTier: ' not in source:
+        old = '(WorkOrchestratorControl, { ...props, key: props.sessionId }),\n\t\t' + plain_tier
+        source = replace_once(source, old, '(WorkOrchestratorControl, { ...props, plainTier: ' + plain_tier + ' }, props.sessionId)')
     return _patch_model_select_result(source)
 
 
