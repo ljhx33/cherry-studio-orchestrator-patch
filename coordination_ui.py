@@ -9,13 +9,13 @@ DETAILS = r'''function MessageCoordinationDetails({ message }) {
 	(0, import_react.useEffect)(() => {
 		if (!sessionId) return;
 		let active = true;
-		ipcApi.request("ai.agent.orchestrator.trace", { sessionId, messageId: message.id }).then((result) => {
+		ipcApi.request("ai.agent.orchestrator.trace", { sessionId, messageId: message.sourceMessageId ?? message.id }).then((result) => {
 			if (active) setTrace(result);
 		}, () => {
 			if (active) setTrace(null);
 		});
 		return () => { active = false; };
-	}, [sessionId, message.id]);
+	}, [sessionId, message.id, message.sourceMessageId]);
 
 	const locale = i18n.resolvedLanguage;
 	const zh = /^zh(?:-|$)/i.test(locale ?? "");
@@ -137,21 +137,15 @@ def patch_coordination_ui(source):
     card = "var MessageTokenDetailsCard = ({ message, records = [],"
     replace_once(card, DETAILS + card.replace("message, records", "message, showCoordination, records"))
     card_body = '\t\t}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {\n\t\t\tclassName: "space-y-3 border-border-subtle border-t p-3",'
-    replace_once(
-        card_body,
-        card_body.replace(
-            '\t\t}), ',
-            '\t\t}), showCoordination && (0, import_jsx_runtime.jsx)(MessageCoordinationDetails, { message }, message.id), ',
-        ),
-    )
-    no_stats = '\tif (!stats) return null;\n\tconst { inputTokens, outputTokens } = getMessageTokenUsage(stats);'
-    replace_once(
-        no_stats,
-        no_stats.replace(
-            'return null;',
-            'return showCoordination ? (0, import_jsx_runtime.jsx)(MessageCoordinationDetails, { message }, message.id) : null;',
-        ),
-    )
+    details = 'showCoordination && (0, import_jsx_runtime.jsx)(MessageCoordinationDetails, { message }, message.id)'
+    if card_body in source:
+        replace_once(card_body, card_body.replace('\t\t}), ', f'\t\t}}), {details}, '))
+        no_stats = '\tif (!stats) return null;\n\tconst { inputTokens, outputTokens } = getMessageTokenUsage(stats);'
+    else:
+        card_body = '\t\t\t/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {\n\t\t\t\tclassName: "space-y-3 border-border-subtle border-t p-3",'
+        replace_once(card_body, f'\t\t\t{details},\n' + card_body)
+        no_stats = '\tif (!message.stats && !message.localTurnUsage) return null;'
+    replace_once(no_stats, no_stats.replace('return null;', f'return {details} || null;'))
     hover_details = '\t\t\tclassName: "w-[28rem] max-w-(--radix-hover-card-content-available-width) p-0",'
     replace_once(
         hover_details,
@@ -168,16 +162,17 @@ def patch_coordination_ui(source):
     )
     replace_once('var MessageTokens = ({ message }) => {', 'var MessageTokens = ({ message, hasNativeSubagent = false }) => {')
     no_tokens = '\tif (!stats) return null;\n\tconst totalTokens = getMessageTokenUsage(stats).totalTokens;'
-    replace_once(
-        no_tokens,
-        no_tokens.replace('return null;', '''return hasNativeSubagent && message.role === "assistant" ?
-		(0, import_jsx_runtime.jsx)(AssistantMessageTokens, {
-			label: /^zh(?:-|$)/i.test(i18n.resolvedLanguage ?? "") ? "子任务协作" : "Subagent activity",
-			message,
-			hasNativeSubagent,
-			onLocate: () => actions.locateMessage?.(message.id, false)
-		}) : null;'''),
-    )
+    if no_tokens in source:
+        replace_once(no_tokens, no_tokens.replace('return null;', """return hasNativeSubagent && message.role === "assistant" ?
+            (0, import_jsx_runtime.jsx)(AssistantMessageTokens, {
+                label: /^zh(?:-|$)/i.test(i18n.resolvedLanguage ?? "") ? "子任务协作" : "Subagent activity",
+                message,
+                hasNativeSubagent,
+                onLocate: () => actions.locateMessage?.(message.id, false)
+            }) : null;"""))
+    else:
+        no_tokens = 'if (totalTokens === void 0 && !hasDetails) return null;'
+        replace_once(no_tokens, no_tokens.replace('!hasDetails', '!hasDetails && !hasNativeSubagent'))
     assistant_tokens = '\t\t\tlabel,\n\t\t\tmessage,\n\t\t\tonLocate: locateMessage'
     replace_once(assistant_tokens, assistant_tokens.replace('\t\t\tmessage,', '\t\t\tmessage,\n\t\t\thasNativeSubagent,'))
     footer = 'showMessageTokens && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MessageTokens, { message })'

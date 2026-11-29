@@ -1,6 +1,7 @@
-"""Build a patched copy of the currently installed Cherry Studio 2.2.3 app."""
+"""Build a patched copy of the currently installed Cherry Studio app."""
 
 import hashlib
+import os
 import plistlib
 from pathlib import Path
 import re
@@ -11,12 +12,18 @@ import sys
 from asar_patch import archive_paths, read_archive_assets, replace_archive
 from coordination_backend import patch_coordination_backend
 from coordination_ui import patch_coordination_ui
+from pi_approval import patch_pi_approval_main, patch_pi_approval_stream
+from session_id import build_session_id_replacements
 from settings import patch_settings
+from speed_backend import patch_speed_backend
+from speed_ui import patch_speed_assets
 from work_mode import (
     patch_behavior,
     patch_executor_binding,
     patch_main,
     patch_model_menu,
+    patch_native_work_model_selection,
+    patch_native_work_top_bar,
     patch_session_profiles_main,
     patch_session_profiles_work,
     patch_work,
@@ -66,14 +73,28 @@ def resolve_renderer_assets(archive):
         stem = reference[:-11]
         pattern = re.compile(re.escape(stem) + r"[\w-]{8}\.js")
         matches = [name for name in names if pattern.fullmatch(name)]
+        if reference == "reasoning-CynWLeRQ.js" and len(matches) > 1:
+            assets = read_archive_assets(archive, [RENDERER_DIR + name for name in matches])
+            matches = [Path(path).name for path, data in assets.items()
+                       if b"deriveThinkingOptions as t" in data]
+        if reference == "EditDialogShared-C_dFqPG5.js" and not matches:
+            candidates = [RENDERER_DIR + name for name in names
+                          if re.fullmatch(r"create-[\w-]{8}\.js", name)]
+            assets = read_archive_assets(archive, candidates)
+            matches = [Path(path).name for path, data in assets.items()
+                       if b"useAgentModelFilter as H" in data]
         if len(matches) != 1:
             raise ValueError(f"Expected one renderer asset for {stem}, found {len(matches)}")
         resolved[reference] = matches[0]
     return resolved
 
 
-def build_replacements(archive):
-    main = read_archive_assets(archive, [MAIN_ASSET])[MAIN_ASSET]
+def build_orchestrator_replacements(archive, main):
+    native_durable = b'CherryStudio@2.2.5' in main
+    if native_durable and b"cherry-orchestrator/native-durable-225" in main:
+        return build_session_id_replacements(archive)
+    if native_durable and ORCHESTRATOR_MARKER in main:
+        raise ValueError("Unrecognized patched 2.2.5 build")
     initial_patches = {} if ORCHESTRATOR_MARKER in main else PATCHES
     targets = dict.fromkeys((*initial_patches, *UPDATES))
 
@@ -91,6 +112,35 @@ def build_replacements(archive):
             # target build's actual import paths in the patched chunk.
             for reference, name in resolved.items():
                 chunk = chunk.replace(f'"./{name}"', f'"./{reference}"')
+        if native_durable and source == MAIN_ASSET:
+            # Canonicalize only the original route anchors shared with 2.2.3.
+            for route in ('ai.agent.create', 'ai.agent.child.message'):
+                chunk = chunk.replace(f'	"{route}": require_streamManager.', f'	"{route}": require_apiGateway.')
+            chunk = patch_main(chunk, native_durable=True)
+            chunk = patch_session_profiles_main(chunk)
+            chunk = patch_executor_binding(chunk, native_durable=True)
+            chunk = patch_coordination_backend(chunk)
+            modules = {
+                "require_apiGateway": {
+                    "defineRoute": "require_streamManager", "createAgent": "require_streamManager",
+                    "agentService": "require_streamManager", "providerService": "require_ModelService",
+                    "modelService": "require_ModelService", "isPiCompatibleModel": "require_AgentSessionContextService",
+                    "agentSessionService": "require_AgentSessionContextService",
+                    "agentSessionContextService": "require_AgentSessionContextService",
+                    "readAgentSessionPath": "require_AgentSessionContextService",
+                },
+            }
+            for old, symbols in modules.items():
+                for name, new in symbols.items():
+                    chunk = re.sub(rf"{old}\.{name}\b", f"{new}.{name}", chunk)
+            chunk = chunk.replace("require_FileEntryService.sql", "require_fileRelations.sql")
+            start = chunk.index("\nfunction cherryOrchestratorPath(name) {")
+            end = chunk.index("\nvar PiDurableRuntimeConnection", start)
+            chunk = chunk[:start] + chunk[start:end].replace("node_fs.default.", "node_fs.") + chunk[end:]
+            chunk = chunk.replace(".agentSessionContextService.findChild(sessionId, toolCallId)",
+                                  ".agentSessionContextService.childArchive(sessionId, toolCallId)")
+            replacements[target] = (chunk + "\n// cherry-orchestrator/native-durable-225\n").encode()
+            continue
         if source in initial_patches:
             chunk = initial_patches[source](chunk)
         for upgrade in UPDATES.get(source, ()):
@@ -98,9 +148,50 @@ def build_replacements(archive):
         if is_renderer:
             for reference, name in resolved.items():
                 chunk = chunk.replace(f'"./{reference}"', f'"./{name}"')
+            if resolved["EditDialogShared-C_dFqPG5.js"].startswith("create-"):
+                chunk = chunk.replace("{ D as orcUseAgentModelFilter }", "{ H as orcUseAgentModelFilter }")
         updated = chunk.encode()
         if updated != assets[target]:
             replacements[target] = updated
+    if native_durable:
+        replacements.update(build_session_id_replacements(archive))
+    return replacements
+
+
+def build_replacements(archive):
+    main = read_archive_assets(archive, [MAIN_ASSET])[MAIN_ASSET]
+    replacements = build_orchestrator_replacements(archive, main)
+    if b'CherryStudio@2.2.5' not in main:
+        return replacements
+
+    paths = tuple(archive_paths(archive))
+
+    def read(path):
+        if path in replacements:
+            return replacements[path]
+        if path == MAIN_ASSET:
+            return main
+        return read_archive_assets(archive, [path])[path]
+
+    stream, = (path for path in paths if re.fullmatch(r"out/main/streamManager-[\w-]{8}\.js", path))
+    for path, marker, patch in (
+        (MAIN_ASSET, b'rtkRewrite(command, mode === "bypassPermissions")', patch_pi_approval_main),
+        (stream, b'async function rtkRewrite(command, delegateApproval = false)', patch_pi_approval_stream),
+    ):
+        data = read(path)
+        if marker not in data:
+            replacements[path] = patch(data.decode()).encode()
+    replacements.update(patch_speed_backend(paths, read))
+    replacements.update(patch_speed_assets(paths, read))
+    for stem, patch in (
+        ("useAgentChatRuntimeState", patch_native_work_model_selection),
+        ("useAgentConversationBootstrap", patch_native_work_top_bar),
+    ):
+        path, = (path for path in paths if re.fullmatch(rf"{RENDERER_DIR}{stem}-[\w-]{{8}}\.js", path))
+        data = read(path)
+        updated = patch(data.decode()).encode()
+        if updated != data:
+            replacements[path] = updated
     return replacements
 
 
@@ -111,12 +202,12 @@ def build(source, staged_app):
     if staged_app.exists():
         raise ValueError("The staging path must be empty")
     info = plistlib.loads((source / "Contents/Info.plist").read_bytes())
-    if info.get("CFBundleShortVersionString") != "2.2.3":
-        raise ValueError("This patch was built for Cherry Studio 2.2.3")
+    if info.get("CFBundleShortVersionString") not in {"2.2.3", "2.2.5"}:
+        raise ValueError("This patch was built for Cherry Studio 2.2.3 and 2.2.5")
     source_asar = source / "Contents/Resources/app.asar"
     replacements = build_replacements(source_asar)
     if not replacements:
-        print("Orchestrator 已是最新，本机应用未改动。")
+        print("Cherry Studio 补丁已齐备。")
         return
     staged_app.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["ditto", str(source), str(staged_app)], check=True)
@@ -130,8 +221,15 @@ def build(source, staged_app):
     info["ElectronAsarIntegrity"]["Resources/app.asar"]["hash"] = header_digest
     with (staged_app / "Contents/Info.plist").open("wb") as handle:
         plistlib.dump(info, handle)
-    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(staged_app)], check=True)
-    subprocess.run(["codesign", "--verify", "--deep", "--strict", str(staged_app)], check=True)
+    signing_tool = os.environ.get("CHERRY_SIGNING_TOOL")
+    if signing_tool:
+        subprocess.run(["/bin/bash", signing_tool, "sign", str(staged_app)], check=True)
+    else:
+        subprocess.run([
+            "/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
+            "--preserve-metadata=identifier,entitlements,flags,runtime", str(staged_app),
+        ], check=True)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(staged_app)], check=True)
     print(f"Signed and verified {staged_app}")
 
 

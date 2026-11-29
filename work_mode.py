@@ -382,6 +382,54 @@ def patch_model_menu(source):
         })) : []), ...bottomActions] : bottomActions,''')
 
 
+def patch_native_work_model_selection(source):
+    if 'const afterModelChange = async () =>' in source:
+        return source
+    return replace_once(source, '''            if (!await props.onModelSelect(nextModel)) return;
+            if (active || await ipcApi.request("ai.agent.orchestrator.get", { sessionId })) {
+                await clearMode();
+                window.dispatchEvent(new Event("cherry:orchestrator:change"));
+            }''', '''            const afterModelChange = async () => {
+                try {
+                    if (active || await ipcApi.request("ai.agent.orchestrator.get", { sessionId })) {
+                        await clearMode();
+                        window.dispatchEvent(new Event("cherry:orchestrator:change"));
+                    }
+                } catch (error) {
+                    toast.errorFromException(error);
+                }
+            };
+            if (await props.onModelSelect(nextModel, afterModelChange) === true) await afterModelChange();''')
+
+
+def patch_native_work_top_bar(source):
+    signature = 'const handleAgentModelChange = (0, import_react.useCallback)(async (nextModel, afterModelChange) => {'
+    if signature in source:
+        return source
+    source = replace_once(source, '\t\t\t\tagent: activeAgent,\n\t\t\t\tlocalSessionId: sessionSnapshot.id,',
+                          '\t\t\t\tagent: activeAgent,\n\t\t\t\tsessionId: sessionSnapshot.id,\n\t\t\t\tlocalSessionId: sessionSnapshot.id,')
+    source = replace_once(source, '''const handleAgentModelChange = (0, import_react.useCallback)(async (nextModel) => {
+		if (!sessionSnapshot || !nextModel || nextModel.id === activeModel?.id) return;''', signature + '''
+		if (!sessionSnapshot || !nextModel) return;
+		if (nextModel.id === activeModel?.id) {
+			await afterModelChange?.();
+			return;
+		}''')
+    source = replace_once(source, '\t\t\t\tmodel: nextModel\n\t\t\t});',
+                          '\t\t\t\tmodel: nextModel,\n\t\t\t\tafterModelChange\n\t\t\t});')
+    source = replace_once(source, '''		await updateSession({
+			id: sessionSnapshot.id,
+			model: nextModel.id
+		}, { showSuccessToast: false });''', '''		if (await updateSession({
+			id: sessionSnapshot.id,
+			model: nextModel.id
+		}, { showSuccessToast: false })) await afterModelChange?.();''')
+    return replace_once(source, '''				}, { showSuccessToast: false }) && skipModelSwitchConfirmation) setSkipModelSwitchConfirmationsForAppRun(true);''', '''				}, { showSuccessToast: false })) {
+					if (skipModelSwitchConfirmation) setSkipModelSwitchConfirmationsForAppRun(true);
+					await modelSwitchTarget.afterModelChange?.();
+				}''')
+
+
 MODE_HELPERS = r'''
 function cherryOrchestratorPath(name) {
     return require_Application.application.getPath("app.userdata", name);
@@ -580,7 +628,7 @@ import { t as OrcRoleTabs, r as OrcRoleTabsList, i as OrcRoleTab, n as OrcRoleTa
     return _patch_model_select_result(source)
 
 
-def patch_main(source):
+def patch_main(source, native_durable=False):
     source = replace_once(source, 'var PiDurableRuntimeConnection = class {', MODE_HELPERS + '\nvar PiDurableRuntimeConnection = class {')
     first_route = '\t"ai.agent.create": require_apiGateway.defineRoute({'
     schemas = r'''
@@ -652,6 +700,8 @@ def patch_main(source):
     },
     "ai.agent.orchestrator.set": cherryOrchestratorSet,
 '''.lstrip("\n") + first_handler)
+    if native_durable:
+        return patch_native_durable(source)
     # Fetch the setting per prompt, including when Cherry reuses a warm connection.
     needle = '\t\t\tif (input.context?.length) await this.handle.durable.initializeContext('
     source = replace_once(source, needle, '''
@@ -684,7 +734,54 @@ def patch_main(source):
     return source
 
 
-def patch_executor_binding(source):
+def patch_native_durable(source):
+    # 2.2.5 owns queue admission, native checkpoints and provider registration.
+    # Refresh instructions for a new turn while leaving queued work untouched.
+    needle = '\t\t\tawait this.submit(input, input.systemReminder ? require_messageProjection.wrapSteerReminder(text) : text);'
+    source = replace_once(source, needle, """            if (!running) {
+                const root = this.access.root;
+                const mode = cherryOrchestratorMode(this.input.sessionId);
+                const active = !this.input.headless && mode?.planner === root.input.modelId ? mode : null;
+                if (root.orchestratorMode || active) {
+                    await this.handle.durable.configure(active ? {
+                        ...root.agent,
+                        instructions: [root.agent.instructions, CHERRY_ORCHESTRATOR_INSTRUCTIONS].filter(Boolean).join("\\n\\n")
+                    } : root.agent);
+                    root.orchestratorMode = active;
+                }
+            }
+""" + needle)
+    anchor = '\t\t\t\t\troot: () => require_nativeInteraction.runtimeId(this.roots.get(context.id)?.context.nativeThreadId'
+    source = replace_once(source, anchor, '\t\t\t\t\torchestratorMode: () => host.orchestratorMode,\n' + anchor)
+    anchor = '\tconst host = {\n\t\t...createPiInteractionPorts(options),'
+    source = replace_once(source, anchor, anchor + '\n\t\t' + DISPATCH_EXECUTOR)
+    anchor = '\t\t\tverifier: { verify: (request, signal) => host(request.thread).verifier.verify(request, signal) },'
+    source = replace_once(source, anchor, anchor + '\n\t\t\torchestratorExecutor: (thread) => host(thread).orchestratorExecutor(thread),')
+    anchor = 'objectTransports: gateway.createAgentObjectTransports({\n\t\t\t\t\t\t\t...input,'
+    source = replace_once(source, anchor, anchor.replace('...input,', '...(input.orchestratorRequestControls?.() ?? input),'))
+    anchor = 'const bindModel = (model, provider = require_ModelService.providerService.getByProviderId(model.providerId)) => {'
+    source = replace_once(source, anchor, anchor.replace(')) =>', '), request = input, executor = false) =>'))
+    anchor = 'const binding = await bindModel(desktop.snapshot.model, desktop.snapshot.provider);'
+    source = replace_once(source, anchor, """const binding = await bindModel(desktop.snapshot.model, desktop.snapshot.provider, {
+                ...input,
+                orchestratorRequestControls: () => cherryOrchestratorRequestControls(input, host.orchestratorMode, "planner")
+            });""")
+    anchor = '\t\t\t\t\tbindModel,'
+    source = replace_once(source, anchor, '\t\t\t\t\tbindModel: (model, mode) => bindModel(model, void 0, cherryOrchestratorRequestControls(input, mode, "executor"), !!mode),')
+    start = source.index('const bindModel = (model, provider')
+    end = source.index('const binding = await bindModel(desktop.snapshot.model', start)
+    block = source[start:end]
+    block = block.replace('input.reasoningEffort', 'request.reasoningEffort').replace('input.serviceTier', 'request.serviceTier').replace('input.fastMode', 'request.fastMode')
+    block = block.replace('createPiGatewayModelBinding(input,', 'createPiGatewayModelBinding(request,')
+    block = block.replace('const aliases = checkpoints.filter', 'const aliases = (executor ? [] : checkpoints).filter')
+    block = replace_once(block, 'request.fastMode === true', 'request.fastMode === true, executor ? "orchestrator-executor" : null')
+    # Keep the native root checkpoint key unchanged.
+    block = block.replace('executor ? "orchestrator-executor" : null', '...(executor ? ["orchestrator-executor"] : [])')
+    return source[:start] + block + source[end:]
+
+
+
+def patch_executor_binding(source, native_durable=False):
     """Isolate the executor's request settings from the planner's model binding."""
     marker = "\tconst orchestratorBindings = new Map();"
     if marker in source:
@@ -716,6 +813,8 @@ def patch_executor_binding(source):
             }
             executorByThread.delete(thread.id);
 '''.lstrip("\n") + anchor)
+    if native_durable:
+        return source
     return replace_once(
         source,
         'bindModel: (model) => createPiGatewayModelBinding({ ...input, orchestratorRequestControls: () => cherryOrchestratorRequestControls(input, this.roots.get(context.id)?.orchestratorMode, "executor") },',
