@@ -20,6 +20,7 @@ from speed_ui import patch_speed_assets
 from work_mode import (
     replace_once,
     patch_behavior,
+    patch_deleted_session_profiles,
     patch_executor_binding,
     patch_main,
     patch_model_menu,
@@ -218,7 +219,8 @@ def build_replacements(archive):
         if updated != data:
             replacements[path] = updated
     message_path, = (path for path in paths if re.fullmatch(rf"{RENDERER_DIR}imageActionBus-[\w-]{{8}}\.js", path))
-    for path, patch in ((MAIN_ASSET, patch_planner_routing), (MAIN_ASSET, patch_turn_snapshot), (MAIN_ASSET, patch_native_coordination_trace),
+    for path, patch in ((MAIN_ASSET, patch_planner_routing), (MAIN_ASSET, patch_deleted_session_profiles),
+                        (MAIN_ASSET, patch_turn_snapshot), (MAIN_ASSET, patch_native_coordination_trace),
                         (message_path, patch_native_coordination_card)):
         data = read(path)
         updated = patch(data.decode()).encode()

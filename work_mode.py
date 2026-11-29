@@ -568,6 +568,33 @@ def patch_planner_routing(source):
     ))
 
 
+def patch_deleted_session_profiles(source):
+    """Forget profiles only after the native deletion transaction removed the row."""
+    anchor = "async finishDeletion(sessionIds, deliveryResults, retrySessionIds = []) {"
+    call = "\n\t\tcherryForgetDeletedSessionProfiles(sessionIds);"
+    if anchor + call in source:
+        return source
+    source = replace_once(source, anchor, anchor + call)
+    anchor = "function cherryOrchestratorPath(name) {"
+    return replace_once(source, anchor, """function cherryForgetDeletedSessionProfiles(ids) {
+    if (!ids.length) return;
+    try {
+        const state = cherryOrchestratorState();
+        const candidates = ids.filter((id) => Object.hasOwn(state.sessions, id));
+        if (!candidates.length) return;
+        const db = require_Application.application.get("DbService").getDb();
+        const sql = require_fileRelations.sql;
+        const purged = candidates.filter((id) => !db.get(sql`SELECT id FROM agent_session WHERE id = ${id}`));
+        if (!purged.length) return;
+        for (const id of purged) delete state.sessions[id];
+        cherryOrchestratorSave(state);
+    } catch (error) {
+        console.warn("Cherry Orchestrator could not clean up deleted session profiles", error);
+    }
+}
+""" + anchor)
+
+
 DISPATCH_EXECUTOR = '''orchestratorExecutor: (thread) => {
             if (String(thread) !== String(options.root())) return;
             const executor = options.orchestratorMode?.()?.executor;
