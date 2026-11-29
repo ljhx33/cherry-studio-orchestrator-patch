@@ -10,14 +10,15 @@ import subprocess
 import sys
 
 from asar_patch import archive_paths, read_archive_assets, replace_archive
-from coordination_backend import patch_coordination_backend
-from coordination_ui import patch_coordination_ui
+from coordination_backend import patch_coordination_backend, patch_native_coordination_trace
+from coordination_ui import patch_coordination_ui, patch_native_coordination_card
 from pi_approval import patch_pi_approval_main, patch_pi_approval_stream
 from session_id import build_session_id_replacements
 from settings import patch_settings
 from speed_backend import patch_speed_backend
 from speed_ui import patch_speed_assets
 from work_mode import (
+    replace_once,
     patch_behavior,
     patch_executor_binding,
     patch_main,
@@ -158,6 +159,29 @@ def build_orchestrator_replacements(archive, main):
     return replacements
 
 
+def patch_turn_snapshot(source):
+    """Record the models chosen for this reply when Pi actually applies the mode."""
+    if "function cherryRecordTurnMode(" in source:
+        return source
+    source = replace_once(source, "await connection.send({\n\t\t\tmessage: turn.userMessage,",
+                          "await connection.send({\n\t\t\treplyId: turn.runId,\n\t\t\tmessage: turn.userMessage,")
+    anchor = "                    root.orchestratorMode = active;"
+    source = replace_once(source, anchor, anchor + "\n                    if (active && input.replyId) cherryRecordTurnMode(this.input.sessionId, input.replyId, active);")
+    anchor = "function cherryOrchestratorTrace("
+    return replace_once(source, anchor, """function cherryRecordTurnMode(sessionId, replyId, { planner, executor }) {
+    try {
+        const sql = require_fileRelations.sql;
+        require_Application.application.get("DbService").withWriteTx((tx) => tx.run(sql`UPDATE agent_session_message
+            SET message_snapshot = json_set(coalesce(message_snapshot, '{}'), '$.cherryOrchestratorMode',
+                json_object('planner', ${planner}, 'executor', ${executor}))
+            WHERE id = ${replyId} AND session_id = ${sessionId} AND role = 'assistant'`));
+    } catch (error) {
+        console.warn("Cherry Orchestrator could not record turn settings", error);
+    }
+}
+""" + anchor)
+
+
 def build_replacements(archive):
     main = read_archive_assets(archive, [MAIN_ASSET])[MAIN_ASSET]
     replacements = build_orchestrator_replacements(archive, main)
@@ -188,6 +212,13 @@ def build_replacements(archive):
         ("useAgentConversationBootstrap", patch_native_work_top_bar),
     ):
         path, = (path for path in paths if re.fullmatch(rf"{RENDERER_DIR}{stem}-[\w-]{{8}}\.js", path))
+        data = read(path)
+        updated = patch(data.decode()).encode()
+        if updated != data:
+            replacements[path] = updated
+    message_path, = (path for path in paths if re.fullmatch(rf"{RENDERER_DIR}imageActionBus-[\w-]{{8}}\.js", path))
+    for path, patch in ((MAIN_ASSET, patch_turn_snapshot), (MAIN_ASSET, patch_native_coordination_trace),
+                        (message_path, patch_native_coordination_card)):
         data = read(path)
         updated = patch(data.decode()).encode()
         if updated != data:

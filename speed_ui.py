@@ -21,7 +21,23 @@ def patch_cache(source):
                         '\n\t"ui.chat.service_tiers": {},\n\t"ui.work.service_tiers": {},')
 
 
+def patch_role_speed_controls(source):
+    if '!tiers.includes("ultrafast") && model?.supportsFastMode' in source:
+        return source
+    source = replace_once(source, 'model?.supportsFastMode === true && jsx("div", {',
+                          '!tiers.includes("ultrafast") && model?.supportsFastMode === true && jsx("div", {')
+    source = replace_once(source, 'if (nativeModel.supportsFastMode && mode.plannerFast)',
+                          'if (!plannerTiers.includes("ultrafast") && nativeModel.supportsFastMode && mode.plannerFast)')
+    return replace_once(source, 'const speed = profile[role + "Fast"] ? "加速" : "";',
+                        'const roleModel = models.find((item) => item.id === profile[role]);\n'
+                        '        const speed = roleModel?.supportsFastMode && !roleModel.requestControls?.serviceTier?.options?.includes("ultrafast")'
+                        ' && profile[role + "Fast"] ? "加速" : "";')
+
+
 def patch_work(source):
+    # The role popup implements its own switches outside ModelSpeedControl.
+    # Dedicated service tiers already control request speed on direct Sol.
+    source = patch_role_speed_controls(source)
     if 'const workServiceTierKey =' in source:
         return source
     anchor = ('\tconst serviceTier = (serviceTierOverride?.agentId === agent?.id ? serviceTierOverride : null)'

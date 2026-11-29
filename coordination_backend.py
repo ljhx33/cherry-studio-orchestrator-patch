@@ -106,3 +106,33 @@ def patch_coordination_backend(source):
     }),\n''' + schema_anchor)
     handler_anchor = '\t"ai.agent.child.message": ({ sessionId, contextId, text }) =>'
     return replace_once(source, handler_anchor, '\t"ai.agent.orchestrator.trace": cherryOrchestratorTrace,\n' + handler_anchor)
+
+
+def patch_native_coordination_trace(source):
+    """Read native 2.2.5 parts, including history moved out of the message JSON."""
+    marker = 'const storedMode = reply.storedMode ? JSON.parse(reply.storedMode) : null;'
+    if marker in source:
+        return source
+    source = replace_once(source, 'SELECT data, status FROM agent_session_message',
+        "SELECT data, status, json_extract(message_snapshot, '$.cherryOrchestratorMode') AS storedMode FROM agent_session_message")
+    source = replace_once(source,
+        'const parts = JSON.parse(reply.data).parts ?? [];',
+        '''const replyData = JSON.parse(reply.data);
+    const storedMode = reply.storedMode ? JSON.parse(reply.storedMode) : null;
+    const parts = db.all(sql`SELECT payload FROM agent_session_message_part
+        WHERE message_id = ${messageId} AND session_id = ${sessionId}
+        AND (type IN ('tool-subagent', 'data-agent-task-event')
+          OR (type = 'dynamic-tool' AND json_extract(payload, '$.toolName') = 'subagent'))
+        ORDER BY seq`).map((row) => JSON.parse(row.payload));
+    if (!parts.length && Array.isArray(replyData.parts)) parts.push(...replyData.parts);''')
+    source = replace_once(source,
+        '    if (!calls.length) return null;\n    const taskEvents =',
+        '    const taskEvents =')
+    source = replace_once(source, '    return { parallel, planner: summarize("planner"),',
+        '''    let configuredExecutor = null;
+    if (storedMode?.executor) {
+        const { providerId, modelId } = require_model.parseUniqueModelId(storedMode.executor);
+        configuredExecutor = require_ModelService.modelService.getByKey(providerId, modelId)?.name ?? modelId;
+    }
+    return { configuredExecutor, parallel, planner: summarize("planner"),''')
+    return source

@@ -26,7 +26,7 @@ An independent macOS patch for Cherry Studio 2.2.3 and 2.2.5 that adds a planner
 
 主模型核验证据，针对未通过的项目派回修正并复测。通过即交付。提示词规定每次请求至多两轮返工，遇到无进展或权限阻断时提前收尾并交代未通过项。这套交接参考了 [Google Antigravity Orchestrator](https://antigravity.google/docs/models#orchestrator) 和 [Anthropic 的验收与修正工作流](https://www.anthropic.com/research/building-effective-agents#workflow-evaluator-optimizer)，通过 Cherry 原生子任务执行。
 
-在回复下方打开 Token 统计卡，可在「子任务协作」中查看主模型及每项原生子任务的执行模型、状态、用量和累计模型调用耗时。点击子任务可查看原生详情。历史回复也可查看已关联的记录。两个子任务的模型请求时间重叠时，卡片会标明存在并行调用。
+在回复下方打开 Token 统计卡，可在「子任务协作」中查看主模型及每项原生子任务的执行模型、状态、用量和累计模型调用耗时。点击子任务可查看原生详情。2.2.5 可查看历史回复的实际派工记录。主模型独立回答时，卡片显示「本轮未调用执行器」。新版会为新回复记录当时启用的组合。两个子任务的模型请求时间重叠时，卡片会标明存在并行调用。
 
 ## 升级与恢复
 

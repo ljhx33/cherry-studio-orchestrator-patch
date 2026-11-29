@@ -185,3 +185,30 @@ def patch_coordination_ui(source):
 	}'''),
     )
     return source
+
+
+def patch_native_coordination_card(source):
+    """Open the trace from the reply card even when the planner handled it alone."""
+    from work_mode import replace_once
+
+    marker = 'const numberLabel = !tasks.length ?'
+    if marker in source:
+        return source
+    source = replace_once(source,
+        'showCoordination: isDetailsVisible && hasNativeSubagent && messageKind === "agent-session"',
+        'showCoordination: isDetailsVisible && messageKind === "agent-session" && message.topicId?.startsWith("agent-session:")')
+    source = replace_once(source,
+        'style: hasNativeSubagent ? { maxHeight:',
+        'style: messageKind === "agent-session" ? { maxHeight:')
+    source = replace_once(source,
+        'if (!trace?.tasks?.length) return',
+        'if (trace === null) return null;\n\tif (!trace) return')
+    source = replace_once(source,
+        'if (active) setTrace(null);', 'if (active) setTrace({ unavailable: true });')
+    source = replace_once(source, 'if (!trace) return', 'if (!trace || trace.unavailable) return')
+    source = replace_once(source, 'const numberLabel = zh ?',
+        '''const numberLabel = !tasks.length ? label("本轮未调用执行器", "No executor called this turn") : zh ?''')
+    source = replace_once(source, 'children: [role, plannerNames || missingModel].join(" · ")',
+        '''children: [role, plannerNames || missingModel, !tasks.length && trace.configuredExecutor
+                    ? label("已配置执行器", "Configured executor") + " · " + trace.configuredExecutor : null].filter(Boolean).join(" · ")''')
+    return source
