@@ -22,6 +22,8 @@ An independent macOS patch for Cherry Studio 2.2.3 and 2.2.5 that adds a planner
 
 开启 Orchestrator 后，Agent Team 仍可使用。它通过 Cherry 原生 `subagent` 一次派发多项独立任务时，这批任务并行使用当前对话的执行器模型。规划模型收到整批结果后再复核。只有需要前一项结果的任务才分批派发。
 
+在 2.2.5 中，开启编排时，主模型看到的派工工具只列出它能决定的选项。执行器模型取自当前组合，子任务使用独立上下文。
+
 规划模型先只读检查现状，定好验收标准和需要重规划的条件。执行器按计划实施，把产物和检查结果交回。遇到重复失败、实际行为与预期不符或方案漏掉关键决策时，主模型根据现场证据调整方案，再继续派工。简单问答、短改写和需要统一口吻的一小段文稿由主模型直接完成。对于能独立核验的多份交付物或批量核对，规划模型可把其中有实质工作量的部分交给执行器，再核对并整合结果。已选的执行器后来被停用时，主模型仍可直接回答，实际派工时会提示执行器不可用。
 
 主模型核验证据，针对未通过的项目派回修正并复测。通过即交付。提示词规定每次请求至多两轮返工，遇到无进展或权限阻断时提前收尾并交代未通过项。这套交接参考了 [Google Antigravity Orchestrator](https://antigravity.google/docs/models#orchestrator) 和 [Anthropic 的验收与修正工作流](https://www.anthropic.com/research/building-effective-agents#workflow-evaluator-optimizer)，通过 Cherry 原生子任务执行。

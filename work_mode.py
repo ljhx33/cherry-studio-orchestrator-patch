@@ -808,6 +808,24 @@ def patch_main(source, native_durable=False):
     return source
 
 
+NATIVE_MODE_CONFIGURATION = r'''await this.handle.durable.configure({
+                        instructions: active
+                            ? [root.agent.instructions, CHERRY_ORCHESTRATOR_INSTRUCTIONS].filter(Boolean).join("\n\n")
+                            : root.agent.instructions ?? null
+                    });'''
+
+
+def patch_native_turn_configuration(source):
+    """On a warm Pi connection the original agent object is a one-time attach signal."""
+    if source.count(NATIVE_MODE_CONFIGURATION) == 1:
+        return source
+    previous = r'''await this.handle.durable.configure(active ? {
+                        ...root.agent,
+                        instructions: [root.agent.instructions, CHERRY_ORCHESTRATOR_INSTRUCTIONS].filter(Boolean).join("\n\n")
+                    } : root.agent);'''
+    return replace_once(source, previous, NATIVE_MODE_CONFIGURATION)
+
+
 def patch_native_durable(source):
     # 2.2.5 owns queue admission, native checkpoints and provider registration.
     # Refresh instructions for a new turn while leaving queued work untouched.
@@ -817,10 +835,7 @@ def patch_native_durable(source):
                 const mode = cherryOrchestratorMode(this.input.sessionId);
                 const active = !this.input.headless && mode?.planner === root.input.modelId ? mode : null;
                 if (root.orchestratorMode || active) {
-                    await this.handle.durable.configure(active ? {
-                        ...root.agent,
-                        instructions: [root.agent.instructions, CHERRY_ORCHESTRATOR_INSTRUCTIONS].filter(Boolean).join("\\n\\n")
-                    } : root.agent);
+                    """ + NATIVE_MODE_CONFIGURATION + """
                     root.orchestratorMode = active;
                 }
             }

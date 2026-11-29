@@ -13,6 +13,7 @@ from asar_patch import archive_paths, read_archive_assets, replace_archive
 from coordination_backend import patch_coordination_backend, patch_native_coordination_trace
 from coordination_ui import patch_coordination_ui, patch_native_coordination_card
 from pi_approval import patch_pi_approval_main, patch_pi_approval_stream
+from planner_tools import patch_planner_tools
 from session_id import build_session_id_replacements
 from settings import patch_settings
 from speed_backend import patch_speed_backend
@@ -26,6 +27,7 @@ from work_mode import (
     patch_model_menu,
     patch_native_work_model_selection,
     patch_native_work_top_bar,
+    patch_native_turn_configuration,
     patch_planner_routing,
     patch_session_profiles_main,
     patch_session_profiles_work,
@@ -220,7 +222,9 @@ def build_replacements(archive):
             replacements[path] = updated
     message_path, = (path for path in paths if re.fullmatch(rf"{RENDERER_DIR}imageActionBus-[\w-]{{8}}\.js", path))
     for path, patch in ((MAIN_ASSET, patch_planner_routing), (MAIN_ASSET, patch_deleted_session_profiles),
-                        (MAIN_ASSET, patch_turn_snapshot), (MAIN_ASSET, patch_native_coordination_trace),
+                        (MAIN_ASSET, patch_native_turn_configuration), (MAIN_ASSET, patch_planner_tools),
+                        (MAIN_ASSET, patch_turn_snapshot),
+                        (MAIN_ASSET, patch_native_coordination_trace),
                         (message_path, patch_native_coordination_card)):
         data = read(path)
         updated = patch(data.decode()).encode()
