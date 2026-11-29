@@ -108,7 +108,7 @@ def patch_coordination_backend(source):
     return replace_once(source, handler_anchor, '\t"ai.agent.orchestrator.trace": cherryOrchestratorTrace,\n' + handler_anchor)
 
 
-def patch_native_coordination_trace(source):
+def _patch_native_storage(source):
     """Read native 2.2.5 parts, including history moved out of the message JSON."""
     marker = 'const storedMode = reply.storedMode ? JSON.parse(reply.storedMode) : null;'
     if marker in source:
@@ -136,3 +136,33 @@ def patch_native_coordination_trace(source):
     }
     return { configuredExecutor, parallel, planner: summarize("planner"),''')
     return source
+
+
+def patch_native_coordination_trace(source):
+    source = _patch_native_storage(source)
+    if "const followupCalls = new Map(" in source:
+        return source
+    source = replace_once(source,
+        "type IN ('tool-subagent', 'data-agent-task-event')",
+        "type IN ('tool-subagent', 'tool-message_subagent', 'data-agent-task-event')")
+    source = replace_once(source,
+        "json_extract(payload, '$.toolName') = 'subagent'",
+        "json_extract(payload, '$.toolName') IN ('subagent', 'message_subagent')")
+    source = replace_once(source,
+        "    const taskEvents = new Map(parts.filter",
+        """    // A follow-up contacts an existing child. Its earlier usage belongs to the original dispatch.
+    const followupCalls = new Map(parts.filter((part) => part.toolCallId &&
+        (part.type === "tool-message_subagent" || part.type === "dynamic-tool" && part.toolName === "message_subagent"))
+        .map((part) => [part.toolCallId, part]));
+    const failedFollowups = [...followupCalls.values()].filter((part) =>
+        part.state === "output-error" || part.output?.isError === true).length;
+    const taskEvents = new Map(parts.filter""")
+    source = replace_once(source,
+        'if (outcome || call.state === "output-error") status = childTaskStatus(outcome);',
+        'if (outcome) status = childTaskStatus(outcome);')
+    source = replace_once(source,
+        'else if (event?.status === "in_progress" && reply.status === "pending") status = "in_progress";',
+        """else if (call.state === "output-error") status = "error";
+        else if (event?.status === "in_progress" && reply.status === "pending") status = "in_progress";""")
+    return replace_once(source, "return { configuredExecutor, parallel, planner:",
+                        "return { followupCount: followupCalls.size, failedFollowups, configuredExecutor, parallel, planner:")

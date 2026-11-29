@@ -187,7 +187,7 @@ def patch_coordination_ui(source):
     return source
 
 
-def patch_native_coordination_card(source):
+def _patch_native_card_visibility(source):
     """Open the trace from the reply card even when the planner handled it alone."""
     from work_mode import replace_once
 
@@ -212,3 +212,22 @@ def patch_native_coordination_card(source):
         '''children: [role, plannerNames || missingModel, !tasks.length && trace.configuredExecutor
                     ? label("已配置执行器", "Configured executor") + " · " + trace.configuredExecutor : null].filter(Boolean).join(" · ")''')
     return source
+
+
+def patch_native_coordination_card(source):
+    from work_mode import replace_once
+
+    if "const followupCount = trace.followupCount" in source:
+        return source
+    source = _patch_native_card_visibility(source)
+    source = replace_once(source, "const numberLabel = !tasks.length ?",
+        """const followupCount = trace.followupCount ?? 0;
+    const numberLabel = !tasks.length && followupCount ? null : !tasks.length ?""")
+    source = replace_once(source, "numberLabel,\n\t\tparallel === true",
+        """numberLabel,
+        followupCount ? (zh ? `已有子任务跟进请求 ${formatNumber.format(followupCount)} 次` : `${formatNumber.format(followupCount)} subtask follow-up requests`) : null,
+        trace.failedFollowups ? (zh ? `其中 ${formatNumber.format(trace.failedFollowups)} 次失败` : `${formatNumber.format(trace.failedFollowups)} failed`) : null,
+        parallel === true""")
+    return replace_once(source,
+        'messageParts.some((part) => part.type === "tool-subagent" || part.type === "dynamic-tool" && part.toolName === "subagent")',
+        'messageParts.some((part) => ["tool-subagent", "tool-message_subagent"].includes(part.type) || part.type === "dynamic-tool" && ["subagent", "message_subagent"].includes(part.toolName))')

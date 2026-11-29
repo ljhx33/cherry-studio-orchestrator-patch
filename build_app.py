@@ -25,6 +25,7 @@ from work_mode import (
     patch_model_menu,
     patch_native_work_model_selection,
     patch_native_work_top_bar,
+    patch_planner_routing,
     patch_session_profiles_main,
     patch_session_profiles_work,
     patch_work,
@@ -217,7 +218,7 @@ def build_replacements(archive):
         if updated != data:
             replacements[path] = updated
     message_path, = (path for path in paths if re.fullmatch(rf"{RENDERER_DIR}imageActionBus-[\w-]{{8}}\.js", path))
-    for path, patch in ((MAIN_ASSET, patch_turn_snapshot), (MAIN_ASSET, patch_native_coordination_trace),
+    for path, patch in ((MAIN_ASSET, patch_planner_routing), (MAIN_ASSET, patch_turn_snapshot), (MAIN_ASSET, patch_native_coordination_trace),
                         (message_path, patch_native_coordination_card)):
         data = read(path)
         updated = patch(data.decode()).encode()

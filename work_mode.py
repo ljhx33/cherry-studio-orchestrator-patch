@@ -383,6 +383,43 @@ def patch_model_menu(source):
 
 
 def patch_native_work_model_selection(source):
+    # Reapply these small upgrades to existing 2.2.5 installations as well.
+    if 'children: "重新读取档位"' not in source:
+        source = replace_once(source, '''if (requested === version) setMode(current);
+            } catch (error) {
+                if (requested === version) toast.errorFromException(error);''', '''if (requested === version) setMode(current);
+            } catch (error) {
+                if (requested !== version) return;
+                setMode(false);
+                toast.errorFromException(error);''')
+        source = replace_once(source, '    if (mode === undefined) return null;', '''    if (mode === undefined) return null;
+    if (mode === false) return (0, import_jsx_runtime.jsx)(Button, {
+        type: "button", size: "sm", variant: "ghost",
+        onClick: () => window.dispatchEvent(new Event("cherry:orchestrator:change")),
+        children: "重新读取档位"
+    });''')
+    if 'label: "重新读取模型组合"' not in source:
+        source = replace_once(source, '''setLoaded(true);
+            } catch (error) {
+                if (requested === version) toast.errorFromException(error);''', '''setLoaded(true);
+            } catch (error) {
+                if (requested !== version) return;
+                setLoaded(null);
+                toast.errorFromException(error);''')
+        source = replace_once(source, '''disabled: !loaded || changing || !canChangeModel,
+            choices: actions''', '''disabled: loaded === false || changing || !canChangeModel,
+            choices: loaded === null ? [{
+                label: "重新读取模型组合",
+                onClick: () => window.dispatchEvent(new Event("cherry:orchestrator:change"))
+            }] : actions''')
+    if 'const canRestorePrevious =' not in source:
+        selector = 'const { models = [] } = orcUseModels({ enabled: true }, { fetchEnabled: true });'
+        source = replace_once(source, 'const { updateSession } = useUpdateSession();\n    ' + selector,
+                              'const { updateSession } = useUpdateSession();\n    ' +
+                              selector.replace('models = []', 'models = [], isLoading: modelsLoading, error: modelsError'))
+        source = replace_once(source, 'if (active?.previous && active.previous !== model?.id) {',
+                              '''const canRestorePrevious = modelsLoading || modelsError || models.some((item) => item.id === active?.previous);
+                if (active?.previous && active.previous !== model?.id && canRestorePrevious) {''')
     if 'const afterModelChange = async () =>' in source:
         return source
     return replace_once(source, '''            if (!await props.onModelSelect(nextModel)) return;
@@ -499,10 +536,10 @@ function cherryOrchestratorRequestControls(input, mode, role) {
 }
 const CHERRY_ORCHESTRATOR_INSTRUCTIONS = [
     "Orchestrator mode is active for this Work conversation. You are its planning and review model.",
-    "Answer questions that require no changes directly. For implementation, inspect the current state without changing it. Make a plan with observable acceptance criteria and conditions that would require revising it. Use a short plan for straightforward follow-ups.",
-    "Delegate implementation with the native subagent tool. Each executor starts with a fresh context, so include the scope, relevant paths, checks, and conditions for returning control. Submit independent assignments together for parallel execution and separate assignments that depend on each other or edit the same files.",
-    "Ask executors to run the cheapest useful checks first and return changed artifacts, check results, and any blockers. They should return to you when a check fails repeatedly, the environment contradicts the plan, or a decision falls outside their assignment.",
-    "Review the evidence at each handoff. Independently check the acceptance criteria against the actual artifacts, using focused tests when warranted. Inspect unexpected results and revise the remaining plan if necessary. On longer tasks use meaningful milestones to check progress and incorporate user steering.",
+    "Handle simple or tightly coupled work directly. Honor explicit requests to work alone. Judge delegation by the value of a separate contribution, regardless of length, item count, or whether any files change.",
+    "When a substantive part can be drafted, completed or checked independently and doing so saves work or improves quality, use the native subagent tool for that part before composing the final answer. This includes text-only deliverables: a distinct draft for another audience, a batch of records to assess, or an independent check against source data. Skip duplicate reviews and trivial handoffs.",
+    "Own the remaining work and final decisions. Give the executor the source context, a bounded assignment and a success criterion. Ask for just the required output and concise supporting evidence. Launch independent tool calls together where supported. For changes, inspect the current state first. If the tool is unavailable, complete what you can yourself.",
+    "Before delivery, verify the user's explicit constraints and cross-check key facts and figures against sources. Mark missing values for confirmation or state assumptions explicitly. Review the actual results, test where warranted, and adjust the plan at meaningful milestones.",
     "For a fixable failure, send only the unmet criterion, evidence, and relevant paths back to the executor. Recheck the failed and affected criteria. Deliver as soon as the criteria pass.",
     "Allow at most two correction rounds per request. Stop earlier when a correction makes no progress or further work depends on user input or permission. Report remaining issues and the evidence you have."
 ].join("\n");
@@ -522,6 +559,15 @@ def _upgrade_profile_block(source, start, end, updated, previous_hashes):
     return prefix + updated + suffix
 
 
+def patch_planner_routing(source):
+    """Refresh the routing rules on an already patched 2.2.5 installation."""
+    start = "const CHERRY_ORCHESTRATOR_INSTRUCTIONS = ["
+    end = r'].join("\n");' + "\n"
+    return _upgrade_profile_block(source, start, end, MODE_HELPERS[MODE_HELPERS.index(start):], (
+        "5f6dfea1863f9291f4c57f29f1c7f6dd0a2f90d2467b814a0bcf34e543faaa4d",
+    ))
+
+
 DISPATCH_EXECUTOR = '''orchestratorExecutor: (thread) => {
             if (String(thread) !== String(options.root())) return;
             const executor = options.orchestratorMode?.()?.executor;
@@ -539,6 +585,7 @@ def patch_session_profiles_main(source):
             "1ff05bf31f03c6ce33dbc39c9e3229bad31708f79e2c4441459080a6f0080483",
             "53293bb8f394789f7a116d3bb7c01285849838a34f40b2f9b2bde90ed2ba0730",
             "4d9d8ea38bbd877007203e2f2a1de6a635d4a036151ac2eb164fb6b94a4960c0",
+            "263bf43d76703e776c0ed7c7ad14fd5590210ff79606d84b0fcbf093b6aa0dda",
         ),
     )
     old_check = "                    if (active) cherryOrchestratorCheckModel(active.executor);\n"
