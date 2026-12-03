@@ -44,7 +44,8 @@ An independent macOS patch for Cherry Studio 2.2.3, 2.2.5, and 2.2.6 that adds a
 - 替换示例 ID，再重跑安装器。不用的线路可省略。配置文件保存在用户数据目录。
 - `openai_responses` 为指定线路的 GPT-6.2 Sol 增加 Standard、Fast、Ultrafast，分别请求 `default`、`fast`、`ultrafast`。
 - `google_generate_content` 为指定线路的 Gemini 4 Hydrogen 和 Neon 增加标准和快速。快速会请求 `priority`。
-- 输入框旁的单闪电可直接开关加速。开启时请求该模型支持的最高加速档。用量面板显示本轮加速的开关状态和档位，并标明服务商实际回传的档位。旧回复缺少记录时显示「未记录」。
+- OpenAI Codex 的单闪电在思考强度面板右上角。提供快速和极速两种加速档的模型在速度面板中分别列出档位，快速为一个闪电，极速为两个。只有标准和快速两档的网关可直接点输入框旁的单闪电开关加速。
+- 用量面板显示本轮请求的速度档和服务商实际回传的档位。旧回复缺少记录时显示「未记录」。
 
 ## 升级与恢复
 

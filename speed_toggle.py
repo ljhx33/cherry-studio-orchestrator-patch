@@ -1,4 +1,4 @@
-"""Upgrade Cherry's speed selector to one acceleration switch."""
+"""Keep native acceleration and explicit gateway speed tiers accessible."""
 
 from work_mode import replace_once
 
@@ -29,6 +29,10 @@ function SpeedToggle({ enabled, onChange, disabled = false, acceleratedTier }) {
 
 
 def patch_binary_speed_control(source):
+    return restore_distinct_speed_controls(patch_legacy_speed_control(source))
+
+
+def patch_legacy_speed_control(source):
     if "function SpeedToggle(" in source:
         return source
     source = replace_once(source, "function ModelSpeedControl(", SWITCH + "function ModelSpeedControl(")
@@ -71,6 +75,30 @@ function ReasoningEffortControl(''', '''\t});
 \t}) : settings;
 }
 function ReasoningEffortControl(''')
+
+
+def restore_distinct_speed_controls(source):
+    if 'const showNativeFastToggle =' in source:
+        return source
+    source = replace_once(source, '''    if (!options.includes("standard") || options.some((tier) => !["standard", "fast", "ultrafast"].includes(tier))) return;
+    return options.includes("ultrafast") ? "ultrafast" : options.includes("fast") ? "fast" : void 0;''',
+                          '''    return options.length === 2 && options.includes("standard") && options.includes("fast") ? "fast" : void 0;''')
+    source = replace_once(source, '\tconst tierIsAccelerated = ["fast", "ultrafast"].includes(effectiveServiceTier);',
+                          '\tconst showNativeFastToggle = supportsFast && !acceleratedTier;')
+    source = replace_once(source, '(acceleratedTier || supportsFast) ? (0, import_jsx_runtime.jsx)(SpeedToggle, {',
+                          '(acceleratedTier || showNativeFastToggle) ? (0, import_jsx_runtime.jsx)(SpeedToggle, {')
+    source = replace_once(source, 'enabled: acceleratedTier ? tierIsAccelerated : fastMode,',
+                          'enabled: acceleratedTier ? effectiveServiceTier === acceleratedTier : fastMode,')
+    source = replace_once(source, 'children: effortLabel || (showTierMenu ? serviceTierLabel : t("agent.speed.title"))\n\t\t\t\t\t}),',
+                          '''children: showTierMenu ? [effortLabel, serviceTierLabel].filter(Boolean).join(" · ") :
+                            [effortLabel, showNativeFastToggle && fastMode ? t("agent.speed.fast") : ""].filter(Boolean).join(" · ") || t("agent.speed.title")
+                    }),
+                    (0, import_jsx_runtime.jsx)(ServiceTierBolt, { tier: showTierMenu ? effectiveServiceTier : void 0 }),''')
+    source = replace_once(source, '\t\t\t\t\tsliderOptions: sliderEfforts.map((effort) => ({',
+                          '\t\t\t\t\theaderExtra: showNativeFastToggle ? toggle : void 0,\n'
+                          '\t\t\t\t\tsliderOptions: sliderEfforts.map((effort) => ({')
+    return replace_once(source, 'return toggle ? (0, import_jsx_runtime.jsxs)("div", {',
+                        'return toggle && !(showNativeFastToggle && supportsReasoning) ? (0, import_jsx_runtime.jsxs)("div", {')
 
 
 def patch_role_speed_toggle(source):
