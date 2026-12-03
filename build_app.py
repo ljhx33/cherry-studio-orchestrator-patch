@@ -271,6 +271,11 @@ def build_replacements(archive, *, with_orchestrator=True):
         updated = patch(data.decode()).encode()
         if updated != data:
             replacements[path] = updated
+    if with_orchestrator:
+        data = read(message_path)
+        updated = patch_speed_details(data.decode(), speed_control).encode()
+        if updated != data:
+            replacements[message_path] = updated
     return replacements
 
 

@@ -3,6 +3,7 @@
 import json
 import re
 
+from speed_toggle import patch_binary_speed_control, patch_role_speed_toggle
 from work_mode import replace_once
 
 
@@ -31,15 +32,17 @@ def patch_role_speed_controls(source):
                               '        const speed = roleModel?.supportsFastMode && !roleModel.requestControls?.serviceTier?.options?.includes("ultrafast")'
                               ' && profile[role + "Fast"] ? "加速" : "";')
     if 'jsx(ServiceTierBolt, { tier, active: tier === selectedTier })' in source:
-        return source
+        return patch_role_speed_toggle(source)
     imports, = re.findall(r'import \{ [^\n]+ as ModelSpeedControl \} from "\./ModelSpeedControl-[\w-]+\.js";', source)
     source = replace_once(source, imports, imports.replace(' as ModelSpeedControl }', ' as ModelSpeedControl, ServiceTierBolt }'))
     source = replace_once(source, 'className: "h-7 px-2 text-xs", children: tierLabels[tier] ?? tier',
                           'className: "h-7 gap-1 px-2 text-xs", children: [jsx(ServiceTierBolt, { tier, active: tier === selectedTier }), tierLabels[tier] ?? tier]')
     source = replace_once(source, 'if (plannerTiers.length && (effectiveTier !== "standard" || plannerEfforts.length <= 1))',
                           'if (plannerTiers.length)')
-    return replace_once(source, 'jsx(Gauge, { size: 14 }), jsx("span", { className: "truncate", children: summary.join(" · ") })',
+    source = replace_once(source, 'jsx(Gauge, { size: 14 }), jsx("span", { className: "truncate", children: summary.join(" · ") })',
                         'jsx(Gauge, { size: 14 }), jsx(ServiceTierBolt, { tier: effectiveTier }), jsx("span", { className: "truncate", children: summary.join(" · ") })')
+
+    return patch_role_speed_toggle(source)
 
 
 def patch_work_fast_mode(source):
@@ -278,7 +281,7 @@ def patch_speed_assets(names, read):
         ("useAgentChatRuntimeState", b"const canonicalServiceTier = agent", patch_work),
         ("chat", b"var ChatComposerInner", patch_chat),
         ("CacheService", b"var DefaultRendererPersistCache", patch_cache),
-        ("ModelSpeedControl", None, patch_speed_control),
+        ("ModelSpeedControl", None, lambda source: patch_binary_speed_control(patch_speed_control(source))),
         ("imageActionBus", None, patch_message_header),
         ("messageListItem", None, patch_message_projection),
         ("messageProjection", b"function sharedMessageToUIMessage", patch_chat_message_projection),

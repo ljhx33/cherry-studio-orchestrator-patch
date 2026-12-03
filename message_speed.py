@@ -88,7 +88,7 @@ SPEED_ROW = r'''function MessageSpeedDetails({ message }) {
     const actual = message.actualServiceTiers;
     const known = ["standard", "auto", "fast", "ultrafast", "flex"];
     const unreported = zh ? "未回报" : "Not reported";
-    const renderTiers = (tiers) => {
+    const renderTiers = (tiers, requestedByCherry = false) => {
         if (!tiers?.length) return unreported;
         const normalized = [...new Set(tiers.map((tier) =>
             tier === "priority" ? "fast" : tier === "default" ? "standard" : tier))];
@@ -96,7 +96,10 @@ SPEED_ROW = r'''function MessageSpeedDetails({ message }) {
             className: "inline-flex items-center gap-1",
             children: [
                 (0, import_jsx_runtime.jsx)(ServiceTierBolt, { tier }),
-                tier == null ? unreported : known.includes(tier) ? t("agent.speed.service_tier." + tier) : tier
+                requestedByCherry && tier === "standard" ? (zh ? "已关闭 · 标准档" : "Off · Standard") :
+                    requestedByCherry && ["fast", "ultrafast"].includes(tier)
+                        ? (zh ? "已开启 · " : "On · ") + t("agent.speed.service_tier." + tier)
+                        : tier == null ? unreported : known.includes(tier) ? t("agent.speed.service_tier." + tier) : tier
             ]
         }, tier ?? "unreported"));
     };
@@ -111,8 +114,8 @@ SPEED_ROW = r'''function MessageSpeedDetails({ message }) {
         "data-ui": "chat.message-speed-details",
         className: "space-y-1 border-border-subtle border-t px-3 py-2 text-xs text-muted-foreground",
         children: [
-            item(zh ? "请求速度档" : "Requested speed", requested?.length ? renderTiers(requested) : zh ? "未记录" : "Not recorded"),
-            (requested?.length || actual?.length) ? item(zh ? "服务端回报" : "Provider-reported tier", renderTiers(actual)) : null
+            item(zh ? "本轮加速" : "Acceleration for this reply", requested?.length ? renderTiers(requested, true) : zh ? "未记录" : "Not recorded"),
+            (requested?.length || actual?.length) ? item(zh ? "服务商实际档位" : "Provider-reported tier", renderTiers(actual)) : null
         ]
     });
 }
@@ -121,7 +124,10 @@ SPEED_ROW = r'''function MessageSpeedDetails({ message }) {
 
 def patch_speed_details(source, control):
     if "function MessageSpeedDetails(" in source:
-        return source
+        start = source.index("function MessageSpeedDetails(")
+        end = source.index("var MessageTokenDetailsCard =", start)
+        source = source[:start] + SPEED_ROW + source[end:]
+        return promote_speed_details(source)
     source = f'import {{ ServiceTierBolt }} from "./{control}";\n' + source
     card = "var MessageTokenDetailsCard ="
     source = replace_once(source, card, SPEED_ROW + card)
@@ -133,4 +139,13 @@ def patch_speed_details(source, control):
     container = source.rfind('/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {', start, line)
     if container < 0 or source[container:].splitlines()[1].strip() != marker:
         raise ValueError("Could not find the usage stats grid")
-    return source[:container] + '(0, import_jsx_runtime.jsx)(MessageSpeedDetails, { message }),\n\t\t\t' + source[container:]
+    source = source[:container] + '(0, import_jsx_runtime.jsx)(MessageSpeedDetails, { message }),\n\t\t\t' + source[container:]
+    return promote_speed_details(source)
+
+
+def promote_speed_details(source):
+    speed = '(0, import_jsx_runtime.jsx)(MessageSpeedDetails, { message }),'
+    coordination = 'showCoordination && (0, import_jsx_runtime.jsx)(MessageCoordinationDetails, { message }, message.id),'
+    gap = '\n\t\t\t'
+    anchor = coordination + gap + speed
+    return replace_once(source, anchor, speed + gap + coordination) if anchor in source else source
