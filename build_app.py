@@ -12,6 +12,7 @@ import subprocess
 from asar_patch import archive_paths, read_archive_assets, replace_archive
 from coordination_backend import patch_coordination_backend, patch_native_coordination_trace
 from coordination_ui import patch_coordination_ui, patch_native_coordination_card
+from message_speed import patch_native_speed, patch_speed_details, patch_speed_projection, patch_stream_speed
 from pi_approval import patch_pi_approval_main, patch_pi_approval_stream
 from planner_tools import patch_planner_tools
 from session_id import build_session_id_replacements
@@ -230,6 +231,25 @@ def build_replacements(archive, *, with_orchestrator=True):
                 replacements[path] = patch(data.decode()).encode()
     replacements.update(patch_speed_backend(paths, read))
     replacements.update(patch_speed_assets(paths, read))
+
+    def speed_asset(scope, stem):
+        path, = (path for path in paths if re.fullmatch(rf"{scope}{stem}-[\w-]{{8}}\.js", path))
+        return path
+
+    message_path = speed_asset(RENDERER_DIR, "imageActionBus")
+    speed_control = Path(speed_asset(RENDERER_DIR, "ModelSpeedControl")).name
+    for path, patch in (
+        (MAIN_ASSET, patch_native_speed),
+        (speed_asset("out/main/", "streamManager"), patch_stream_speed),
+        (speed_asset(RENDERER_DIR, "useAgentSessionParts"), lambda source: patch_speed_projection(source, "agent")),
+        (speed_asset(RENDERER_DIR, "messageListItem"), lambda source: patch_speed_projection(source, "list")),
+        (speed_asset(RENDERER_DIR, "messageProjection"), lambda source: patch_speed_projection(source, "chat")),
+        (message_path, lambda source: patch_speed_details(source, speed_control)),
+    ):
+        data = read(path)
+        updated = patch(data.decode()).encode()
+        if updated != data:
+            replacements[path] = updated
     if not with_orchestrator:
         return replacements
     for stem, patch in (
@@ -241,7 +261,6 @@ def build_replacements(archive, *, with_orchestrator=True):
         updated = patch(data.decode()).encode()
         if updated != data:
             replacements[path] = updated
-    message_path, = (path for path in paths if re.fullmatch(rf"{RENDERER_DIR}imageActionBus-[\w-]{{8}}\.js", path))
     for path, patch in ((MAIN_ASSET, patch_planner_routing), (MAIN_ASSET, patch_deleted_session_profiles),
                         (MAIN_ASSET, patch_native_turn_configuration), (MAIN_ASSET, patch_native_profile_read),
                         (MAIN_ASSET, lambda chunk: patch_planner_tools(chunk, preserve_background=b"CherryStudio@2.2.6" in main)),

@@ -44,7 +44,7 @@ An independent macOS patch for Cherry Studio 2.2.3, 2.2.5, and 2.2.6 that adds a
 - 替换示例 ID，再重跑安装器。不用的线路可省略。配置文件保存在用户数据目录。
 - `openai_responses` 为指定线路的 GPT-6.2 Sol 增加 Standard、Fast、Ultrafast，分别请求 `default`、`fast`、`ultrafast`。
 - `google_generate_content` 为指定线路的 Gemini 4 Hydrogen 和 Neon 增加标准和快速。快速会请求 `priority`。
-- 菜单显示请求档位。供应商实际采用的档位以回包为准。Work 页原生「快速」开关按运行时和模型记忆，切换会话及重启也会保留。
+- 输入框旁显示当前档位，快速用单闪电，极速用双闪电。回复用量面板显示该轮请求的档位和服务端回报，缺少记录的旧回复显示「未记录」。Work 页原生「快速」开关按运行时和模型记忆，切换会话及重启也会保留。
 
 ## 升级与恢复
 

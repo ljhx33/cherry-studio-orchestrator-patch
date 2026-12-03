@@ -21,16 +21,25 @@ def patch_cache(source):
 
 
 def patch_role_speed_controls(source):
-    if '!tiers.includes("ultrafast") && model?.supportsFastMode' in source:
+    if '!tiers.includes("ultrafast") && model?.supportsFastMode' not in source:
+        source = replace_once(source, 'model?.supportsFastMode === true && jsx("div", {',
+                              '!tiers.includes("ultrafast") && model?.supportsFastMode === true && jsx("div", {')
+        source = replace_once(source, 'if (nativeModel.supportsFastMode && mode.plannerFast)',
+                              'if (!plannerTiers.includes("ultrafast") && nativeModel.supportsFastMode && mode.plannerFast)')
+        source = replace_once(source, 'const speed = profile[role + "Fast"] ? "加速" : "";',
+                              'const roleModel = models.find((item) => item.id === profile[role]);\n'
+                              '        const speed = roleModel?.supportsFastMode && !roleModel.requestControls?.serviceTier?.options?.includes("ultrafast")'
+                              ' && profile[role + "Fast"] ? "加速" : "";')
+    if 'jsx(ServiceTierBolt, { tier, active: tier === selectedTier })' in source:
         return source
-    source = replace_once(source, 'model?.supportsFastMode === true && jsx("div", {',
-                          '!tiers.includes("ultrafast") && model?.supportsFastMode === true && jsx("div", {')
-    source = replace_once(source, 'if (nativeModel.supportsFastMode && mode.plannerFast)',
-                          'if (!plannerTiers.includes("ultrafast") && nativeModel.supportsFastMode && mode.plannerFast)')
-    return replace_once(source, 'const speed = profile[role + "Fast"] ? "加速" : "";',
-                        'const roleModel = models.find((item) => item.id === profile[role]);\n'
-                        '        const speed = roleModel?.supportsFastMode && !roleModel.requestControls?.serviceTier?.options?.includes("ultrafast")'
-                        ' && profile[role + "Fast"] ? "加速" : "";')
+    imports, = re.findall(r'import \{ [^\n]+ as ModelSpeedControl \} from "\./ModelSpeedControl-[\w-]+\.js";', source)
+    source = replace_once(source, imports, imports.replace(' as ModelSpeedControl }', ' as ModelSpeedControl, ServiceTierBolt }'))
+    source = replace_once(source, 'className: "h-7 px-2 text-xs", children: tierLabels[tier] ?? tier',
+                          'className: "h-7 gap-1 px-2 text-xs", children: [jsx(ServiceTierBolt, { tier, active: tier === selectedTier }), tierLabels[tier] ?? tier]')
+    source = replace_once(source, 'if (plannerTiers.length && (effectiveTier !== "standard" || plannerEfforts.length <= 1))',
+                          'if (plannerTiers.length)')
+    return replace_once(source, 'jsx(Gauge, { size: 14 }), jsx("span", { className: "truncate", children: summary.join(" · ") })',
+                        'jsx(Gauge, { size: 14 }), jsx(ServiceTierBolt, { tier: effectiveTier }), jsx("span", { className: "truncate", children: summary.join(" · ") })')
 
 
 def patch_work_fast_mode(source):
@@ -126,7 +135,7 @@ def patch_chat(source):
     return patch_restore_draft(source, "chatServiceTierKey")
 
 
-def patch_speed_control(source):
+def patch_ultrafast_control(source):
     if 'const showCustomTierInTrigger =' in source:
         return source
     for entry in ('flex: "agent.speed.service_tier.flex"', 'flex: "agent.speed.service_tier.flex.description"'):
@@ -142,6 +151,69 @@ def patch_speed_control(source):
     return replace_once(source, anchor,
                         'children: showCustomTierInTrigger ? [effortLabel, serviceTierLabel].filter(Boolean).join(" · ") : '
                         'supportsReasoning ? effortLabel : supportsServiceTier ? serviceTierLabel : triggerLabel')
+
+
+SERVICE_TIER_BOLT = r'''
+function ServiceTierBolt({ tier, active = true }) {
+	const count = tier === "ultrafast" ? 2 : tier === "fast" ? 1 : 0;
+	if (!count) return null;
+	return (0, import_jsx_runtime.jsx)("span", {
+		"aria-hidden": true,
+		className: cn("inline-flex shrink-0 items-center", active && "text-primary"),
+		children: Array.from({ length: count }, (_, index) => (0, import_jsx_runtime.jsx)(Zap, {
+			size: count === 2 ? 12 : 14,
+			fill: active ? "currentColor" : "none"
+		}, index))
+	});
+}
+'''
+
+
+def patch_speed_control(source):
+    source = patch_ultrafast_control(source)
+    if "function ServiceTierBolt(" in source:
+        return source
+    anchor = "function ModelSpeedControl("
+    source = replace_once(source, anchor, SERVICE_TIER_BOLT + anchor)
+    anchor = "export { resolveSupportedServiceTier as i,"
+    source = replace_once(source, anchor, "export { ServiceTierBolt, resolveSupportedServiceTier as i,")
+    anchor = '\tconst triggerLabel = fastMode ? t("agent.speed.fast") : t("agent.speed.label");'
+    source = replace_once(source, anchor, anchor + '''
+	const compactTierPicker = !supportsFast && !serviceTierDiffers && serviceTierOptions.length > 1 &&
+		serviceTierOptions.every((tier) => ["standard", "fast", "ultrafast"].includes(tier));
+	const renderTierButtons = () => (0, import_jsx_runtime.jsx)("div", {
+		role: "group",
+		"aria-label": serviceTierControlLabel,
+		className: "flex shrink-0 items-center gap-0.5",
+		children: serviceTierOptions.map((tier) => (0, import_jsx_runtime.jsx)(Button, {
+			type: "button",
+			variant: tier === effectiveServiceTier ? "secondary" : "ghost",
+			size: tier === "fast" ? "icon-sm" : "sm",
+			"aria-label": t(SERVICE_TIER_LABEL_KEYS[tier]),
+			"aria-pressed": tier === effectiveServiceTier,
+			title: [t(SERVICE_TIER_DESCRIPTION_KEYS[tier]), serviceTierValues?.[tier] &&
+				t("agent.speed.service_tier.provider_value", { value: serviceTierValues[tier] })].filter(Boolean).join("\\n"),
+			className: "h-6 rounded-md px-2 text-[11px]",
+			onClick: () => onServiceTierChange(tier),
+			children: tier === "standard" ? t(SERVICE_TIER_LABEL_KEYS[tier]) :
+				(0, import_jsx_runtime.jsx)(ServiceTierBolt, { tier, active: tier === effectiveServiceTier })
+		}, tier))
+	});''')
+    anchor = '/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: showCustomTierInTrigger ? [effortLabel, serviceTierLabel].filter(Boolean).join(" · ") : supportsReasoning ? effortLabel : supportsServiceTier ? serviceTierLabel : triggerLabel }),'
+    source = replace_once(source, anchor, '''/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						children: supportsServiceTier ? [effortLabel, serviceTierLabel].filter(Boolean).join(" · ") : supportsReasoning ? effortLabel : triggerLabel
+					}),
+					(0, import_jsx_runtime.jsx)(ServiceTierBolt, { tier: supportsServiceTier ? effectiveServiceTier : supportsFast && fastMode ? "fast" : void 0 }),''')
+    source = replace_once(source, 'headerExtra: supportsFast ?',
+                          'headerExtra: compactTierPicker ? renderTierButtons() : supportsFast ?')
+    anchor = 'supportsServiceTier ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {'
+    source = replace_once(source, anchor, '''compactTierPicker ? (supportsReasoning ? null : renderTierButtons()) :
+				''' + anchor)
+    anchor = '/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t(SERVICE_TIER_LABEL_KEYS[tier]) }),'
+    return replace_once(source, anchor, '''(0, import_jsx_runtime.jsxs)("span", {
+										className: "inline-flex items-center gap-1",
+										children: [t(SERVICE_TIER_LABEL_KEYS[tier]), (0, import_jsx_runtime.jsx)(ServiceTierBolt, { tier, active: tier === effectiveServiceTier })]
+									}),''')
 
 
 def patch_message_projection(source):
