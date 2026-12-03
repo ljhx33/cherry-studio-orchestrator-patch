@@ -13,12 +13,11 @@ def patch_tier_schema(source):
 
 
 def patch_cache(source):
-    if '"ui.work.service_tiers": {}' in source:
-        return source
     anchor = '\t"ui.chat.last_used_topic_id": null,'
-    # Keep the existing cache keys so any surviving preferences carry over.
-    return replace_once(source, anchor, anchor +
-                        '\n\t"ui.chat.service_tiers": {},\n\t"ui.work.service_tiers": {},')
+    for key in ("ui.chat.service_tiers", "ui.work.service_tiers", "ui.work.fast_modes"):
+        if f'"{key}": {{}}' not in source:
+            source = replace_once(source, anchor, anchor + f'\n\t"{key}": {{}},')
+    return source
 
 
 def patch_role_speed_controls(source):
@@ -34,10 +33,30 @@ def patch_role_speed_controls(source):
                         ' && profile[role + "Fast"] ? "加速" : "";')
 
 
+def patch_work_fast_mode(source):
+    if 'const [workFastModes, setWorkFastModes]' in source:
+        return source
+    source = replace_once(source, '\tconst [fastMode, setFastMode] = (0, import_react.useState)(false);', """\tconst [workFastModes, setWorkFastModes] = usePersistCache("ui.work.fast_modes");
+\tconst fastModeKey = model?.supportsFastMode === true && !workTierOptions?.includes("ultrafast")
+\t\t? JSON.stringify([agent?.type, model.id])
+\t\t: void 0;
+\tconst fastMode = fastModeKey !== void 0 && workFastModes?.[fastModeKey] === true;
+\tconst setFastMode = (enabled) => {
+\t\tif (fastModeKey !== void 0) {
+\t\t\tsetWorkFastModes((current) => ({ ...current, [fastModeKey]: enabled === true }));
+\t\t}
+\t};""")
+    source = replace_once(source, '\t(0, import_react.useEffect)(() => {\n'
+                          '\t\tif (model?.supportsFastMode !== true) setFastMode(false);\n'
+                          '\t}, [model?.supportsFastMode]);\n', "")
+    return replace_once(source, '\t\tsetFastMode(item.payload.fastMode === true);\n', "")
+
+
 def patch_work(source):
-    # The role popup implements its own switches outside ModelSpeedControl.
-    # Dedicated service tiers already control request speed on direct Sol.
-    source = patch_role_speed_controls(source)
+    return patch_work_fast_mode(patch_work_service_tier(source))
+
+
+def patch_work_service_tier(source):
     if 'const workServiceTierKey =' in source:
         return source
     anchor = ('\tconst serviceTier = (serviceTierOverride?.agentId === agent?.id ? serviceTierOverride : null)'

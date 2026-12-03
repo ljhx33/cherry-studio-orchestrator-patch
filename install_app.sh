@@ -26,7 +26,7 @@ require_closed
 
 version_of() { /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null; }
 VERSION="$(version_of "$APP")"
-[[ "$VERSION" == "2.2.3" || "$VERSION" == "2.2.5" ]] || fail "当前安装版不受支持，未修改任何文件。"
+[[ "$VERSION" == "2.2.3" || "$VERSION" == "2.2.5" || "$VERSION" == "2.2.6" ]] || fail "当前安装版不受支持，未修改任何文件。"
 [[ "$(version_of "$STAGED")" == "$VERSION" ]] || fail "暂存版与当前版本不同，未修改任何文件。"
 if [[ -n "${CHERRY_SIGNING_TOOL:-}" ]]; then
   /bin/bash "$CHERRY_SIGNING_TOOL" verify "$STAGED" || fail "暂存应用没有通过固定签名校验。"

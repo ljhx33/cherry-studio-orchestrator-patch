@@ -1,5 +1,6 @@
-"""Build a patched copy of the currently installed Cherry Studio app."""
+"""Build a patched copy of a supported Cherry Studio app."""
 
+import argparse
 import hashlib
 import os
 import plistlib
@@ -7,7 +8,6 @@ from pathlib import Path
 import re
 import struct
 import subprocess
-import sys
 
 from asar_patch import archive_paths, read_archive_assets, replace_archive
 from coordination_backend import patch_coordination_backend, patch_native_coordination_trace
@@ -17,7 +17,7 @@ from planner_tools import patch_planner_tools
 from session_id import build_session_id_replacements
 from settings import patch_settings
 from speed_backend import patch_speed_backend
-from speed_ui import patch_speed_assets
+from speed_ui import patch_role_speed_controls, patch_speed_assets
 from work_mode import (
     replace_once,
     patch_behavior,
@@ -25,6 +25,7 @@ from work_mode import (
     patch_executor_binding,
     patch_main,
     patch_model_menu,
+    patch_native_profile_read,
     patch_native_work_model_selection,
     patch_native_work_top_bar,
     patch_native_turn_configuration,
@@ -33,6 +34,9 @@ from work_mode import (
     patch_session_profiles_work,
     patch_work,
 )
+
+NATIVE_VERSIONS = ("2.2.5", "2.2.6")
+SUPPORTED_VERSIONS = ("2.2.3", *NATIVE_VERSIONS)
 
 MAIN_ASSET = "out/main/main.js"
 WORK_ASSET = "out/renderer/assets/useAgentChatRuntimeState-Bg-TNdFt.js"
@@ -84,10 +88,13 @@ def resolve_renderer_assets(archive):
                        if b"deriveThinkingOptions as t" in data]
         if reference == "EditDialogShared-C_dFqPG5.js" and not matches:
             candidates = [RENDERER_DIR + name for name in names
-                          if re.fullmatch(r"create-[\w-]{8}\.js", name)]
+                          if re.fullmatch(r"(?:create|usePromptProcessor)-[\w-]{8}\.js", name)]
             assets = read_archive_assets(archive, candidates)
             matches = [Path(path).name for path, data in assets.items()
                        if b"useAgentModelFilter as H" in data]
+            prompt_processor = [name for name in matches if name.startswith("usePromptProcessor-")]
+            if prompt_processor:
+                matches = prompt_processor
         if len(matches) != 1:
             raise ValueError(f"Expected one renderer asset for {stem}, found {len(matches)}")
         resolved[reference] = matches[0]
@@ -95,11 +102,12 @@ def resolve_renderer_assets(archive):
 
 
 def build_orchestrator_replacements(archive, main):
-    native_durable = b'CherryStudio@2.2.5' in main
+    native_226 = b"CherryStudio@2.2.6" in main
+    native_durable = native_226 or b"CherryStudio@2.2.5" in main
     if native_durable and b"cherry-orchestrator/native-durable-225" in main:
         return build_session_id_replacements(archive)
     if native_durable and ORCHESTRATOR_MARKER in main:
-        raise ValueError("Unrecognized patched 2.2.5 build")
+        raise ValueError("Unrecognized patched native Pi Durable build")
     initial_patches = {} if ORCHESTRATOR_MARKER in main else PATCHES
     targets = dict.fromkeys((*initial_patches, *UPDATES))
 
@@ -128,7 +136,8 @@ def build_orchestrator_replacements(archive, main):
             modules = {
                 "require_apiGateway": {
                     "defineRoute": "require_streamManager", "createAgent": "require_streamManager",
-                    "agentService": "require_streamManager", "providerService": "require_ModelService",
+                    "agentService": "require_registry$1" if native_226 else "require_streamManager",
+                    "providerService": "require_ModelService",
                     "modelService": "require_ModelService", "isPiCompatibleModel": "require_AgentSessionContextService",
                     "agentSessionService": "require_AgentSessionContextService",
                     "agentSessionContextService": "require_AgentSessionContextService",
@@ -146,14 +155,17 @@ def build_orchestrator_replacements(archive, main):
                                   ".agentSessionContextService.childArchive(sessionId, toolCallId)")
             replacements[target] = (chunk + "\n// cherry-orchestrator/native-durable-225\n").encode()
             continue
-        if source in initial_patches:
-            chunk = initial_patches[source](chunk)
+        patch = initial_patches.get(source)
+        if patch is patch_behavior:
+            chunk = patch_behavior(chunk, preserve_background=native_226)
+        elif patch:
+            chunk = patch(chunk)
         for upgrade in UPDATES.get(source, ()):
             chunk = upgrade(chunk)
         if is_renderer:
             for reference, name in resolved.items():
                 chunk = chunk.replace(f'"./{reference}"', f'"./{name}"')
-            if resolved["EditDialogShared-C_dFqPG5.js"].startswith("create-"):
+            if resolved["EditDialogShared-C_dFqPG5.js"].startswith(("create-", "usePromptProcessor-")):
                 chunk = chunk.replace("{ D as orcUseAgentModelFilter }", "{ H as orcUseAgentModelFilter }")
         updated = chunk.encode()
         if updated != assets[target]:
@@ -186,10 +198,16 @@ def patch_turn_snapshot(source):
 """ + anchor)
 
 
-def build_replacements(archive):
+def build_replacements(archive, *, with_orchestrator=True):
     main = read_archive_assets(archive, [MAIN_ASSET])[MAIN_ASSET]
-    replacements = build_orchestrator_replacements(archive, main)
-    if b'CherryStudio@2.2.5' not in main:
+    native_durable = any(f"CherryStudio@{version}".encode() in main for version in NATIVE_VERSIONS)
+    if with_orchestrator:
+        replacements = build_orchestrator_replacements(archive, main)
+    else:
+        if not native_durable or ORCHESTRATOR_MARKER in main:
+            raise ValueError("Use a supported official Cherry Studio app to remove Orchestrator")
+        replacements = build_session_id_replacements(archive)
+    if not native_durable:
         return replacements
 
     paths = tuple(archive_paths(archive))
@@ -201,18 +219,21 @@ def build_replacements(archive):
             return main
         return read_archive_assets(archive, [path])[path]
 
-    stream, = (path for path in paths if re.fullmatch(r"out/main/streamManager-[\w-]{8}\.js", path))
-    for path, marker, patch in (
-        (MAIN_ASSET, b'rtkRewrite(command, mode === "bypassPermissions")', patch_pi_approval_main),
-        (stream, b'async function rtkRewrite(command, delegateApproval = false)', patch_pi_approval_stream),
-    ):
-        data = read(path)
-        if marker not in data:
-            replacements[path] = patch(data.decode()).encode()
+    if b"CherryStudio@2.2.5" in main:
+        stream, = (path for path in paths if re.fullmatch(r"out/main/streamManager-[\w-]{8}\.js", path))
+        for path, marker, patch in (
+            (MAIN_ASSET, b'rtkRewrite(command, mode === "bypassPermissions")', patch_pi_approval_main),
+            (stream, b'async function rtkRewrite(command, delegateApproval = false)', patch_pi_approval_stream),
+        ):
+            data = read(path)
+            if marker not in data:
+                replacements[path] = patch(data.decode()).encode()
     replacements.update(patch_speed_backend(paths, read))
     replacements.update(patch_speed_assets(paths, read))
+    if not with_orchestrator:
+        return replacements
     for stem, patch in (
-        ("useAgentChatRuntimeState", patch_native_work_model_selection),
+        ("useAgentChatRuntimeState", lambda chunk: patch_native_work_model_selection(patch_role_speed_controls(chunk))),
         ("useAgentConversationBootstrap", patch_native_work_top_bar),
     ):
         path, = (path for path in paths if re.fullmatch(rf"{RENDERER_DIR}{stem}-[\w-]{{8}}\.js", path))
@@ -222,7 +243,8 @@ def build_replacements(archive):
             replacements[path] = updated
     message_path, = (path for path in paths if re.fullmatch(rf"{RENDERER_DIR}imageActionBus-[\w-]{{8}}\.js", path))
     for path, patch in ((MAIN_ASSET, patch_planner_routing), (MAIN_ASSET, patch_deleted_session_profiles),
-                        (MAIN_ASSET, patch_native_turn_configuration), (MAIN_ASSET, patch_planner_tools),
+                        (MAIN_ASSET, patch_native_turn_configuration), (MAIN_ASSET, patch_native_profile_read),
+                        (MAIN_ASSET, lambda chunk: patch_planner_tools(chunk, preserve_background=b"CherryStudio@2.2.6" in main)),
                         (MAIN_ASSET, patch_turn_snapshot),
                         (MAIN_ASSET, patch_native_coordination_trace),
                         (message_path, patch_native_coordination_card)):
@@ -233,17 +255,17 @@ def build_replacements(archive):
     return replacements
 
 
-def build(source, staged_app):
+def build(source, staged_app, *, with_orchestrator=True):
     source, staged_app = source.resolve(), staged_app.resolve()
     if source == staged_app:
         raise ValueError("Supply a separate staging directory for the app")
     if staged_app.exists():
         raise ValueError("The staging path must be empty")
     info = plistlib.loads((source / "Contents/Info.plist").read_bytes())
-    if info.get("CFBundleShortVersionString") not in {"2.2.3", "2.2.5"}:
-        raise ValueError("This patch was built for Cherry Studio 2.2.3 and 2.2.5")
+    if info.get("CFBundleShortVersionString") not in SUPPORTED_VERSIONS:
+        raise ValueError("This patch was built for Cherry Studio 2.2.3, 2.2.5, and 2.2.6")
     source_asar = source / "Contents/Resources/app.asar"
-    replacements = build_replacements(source_asar)
+    replacements = build_replacements(source_asar, with_orchestrator=with_orchestrator)
     if not replacements:
         print("Cherry Studio 补丁已齐备。")
         return
@@ -272,6 +294,10 @@ def build(source, staged_app):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("Usage: build_app.py ORIGINAL_APP STAGED_APP")
-    build(Path(sys.argv[1]), Path(sys.argv[2]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--without-orchestrator", action="store_true",
+                        help="Apply session ID, speed, and version-specific fixes to an official app")
+    parser.add_argument("source", type=Path)
+    parser.add_argument("destination", type=Path)
+    args = parser.parse_args()
+    build(args.source, args.destination, with_orchestrator=not args.without_orchestrator)

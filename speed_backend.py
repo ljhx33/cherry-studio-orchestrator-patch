@@ -1,4 +1,9 @@
-"""Restore GPT-6.2 Sol speed selection for direct OpenAI Responses requests."""
+"""Add speed controls for direct OpenAI and explicitly configured gateways."""
+
+import json
+from pathlib import Path
+import re
+from uuid import UUID
 
 from work_mode import replace_once
 
@@ -36,9 +41,45 @@ def patch_tier_enum(source):
     return source
 
 
+def read_gateway_speed():
+    path = Path.home() / "Library/Application Support/CherryStudio/gateway-speed.json"
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict) or data.keys() - {"openai_responses", "google_generate_content"}:
+        raise ValueError(f"Invalid gateway speed configuration: {path}")
+    return {key: str(UUID(value)) for key, value in data.items()}
+
+
+def patch_gateway_model_service(source, gateways):
+    pattern = r'^function cherryResolveDirectSolSpeed\(provider, modelId, endpoint\) \{[\s\S]*?^\}'
+    if gateways is None:
+        return source
+    current, = re.findall(pattern, source, re.M)
+    resolver, = re.findall(pattern, SOL_CONTROL, re.M)
+    if openai := gateways.get("openai_responses"):
+        resolver = replace_once(resolver, 'if (direct) return cherryDirectSolSpeed;',
+                                f'if (direct || provider.id === "{openai}") return cherryDirectSolSpeed;')
+    if google := gateways.get("google_generate_content"):
+        anchor = 'function cherryResolveDirectSolSpeed(provider, modelId, endpoint) {'
+        resolver = replace_once(resolver, anchor, anchor + f"""
+	if (provider.id === "{google}" && endpoint === "google-generate-content" &&
+		(modelId === "gemini-4-hydrogen" || modelId === "gemini-4-neon")) {{
+		return {{
+			default: "standard",
+			options: ["standard", "fast"],
+			wire: {{
+				delivery: {{ type: "request-body", key: "serviceTier" }},
+				values: {{ standard: "standard", fast: "priority" }}
+			}}
+		}};
+	}}""")
+    return replace_once(source, current, resolver)
+
+
 def patch_model_service(source):
     source = patch_tier_enum(source)
-    if SOL_CONTROL in source:
+    if 'function cherryResolveDirectSolSpeed(' in source:
         return source
     anchor = 'function resolveChatEndpointType(endpointTypes, defaultChatEndpoint) {'
     source = replace_once(source, anchor, SOL_CONTROL + anchor)
@@ -186,13 +227,35 @@ def patch_native_gateway(source):
 				write(adapter.finalizeEvents());''')
 
 
+def patch_gateway_stream(source, gateways):
+    if gateways is None:
+        return source
+    # Replace the legacy unscoped cleanup as well as this patch's earlier copies.
+    pattern = re.compile(
+        r'^[ \t]+if \(.*endpointType === "google-generate-content".*'
+        r'serviceTierControl\.wire\.delivery\.key === "serviceTier"\) \{\n'
+        r'[ \t]+delete bodyParams\.service_tier;\n'
+        r'[ \t]+if \(bodyParams\.serviceTier === "standard"\) delete bodyParams\.serviceTier;\n'
+        r'[ \t]+\}\n', re.M)
+    source = pattern.sub("", source)
+    if not (google := gateways.get("google_generate_content")):
+        return source
+    anchor = '\t}\n\tconst callOverrides = request.callOverrides;'
+    return replace_once(source, anchor, f"""		if (provider.id === "{google}" && endpointType === "google-generate-content" && serviceTierControl.wire.delivery.key === "serviceTier") {{
+			delete bodyParams.service_tier;
+			if (bodyParams.serviceTier === "standard") delete bodyParams.serviceTier;
+		}}
+""" + anchor)
+
+
 def patch_speed_backend(paths, read):
     """Return replacements against the current ASAR overlay."""
     replacements = {}
+    gateways = read_gateway_speed()
     for asset_prefix, patch in (
         ("model-", patch_tier_enum),
-        ("ModelService-", patch_model_service),
-        ("streamManager-", patch_stream_manager),
+        ("ModelService-", lambda source: patch_gateway_model_service(patch_model_service(source), gateways)),
+        ("streamManager-", lambda source: patch_gateway_stream(patch_stream_manager(source), gateways)),
     ):
         matches = [path for path in paths if path.startswith("out/main/" + asset_prefix) and path.endswith(".js")]
         if len(matches) != 1:

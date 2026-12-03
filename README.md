@@ -1,8 +1,8 @@
 # Cherry Studio Orchestrator
 
-Antigravity 风格的双模型编排，适用于 Cherry Studio 2.2.3 和 2.2.5 的 Pi Durable 工作会话。规划模型制定方案和复核，执行器用 Cherry 原生子任务完成委派。两者可以来自不同供应商，并分别使用模型支持的思考档位、服务速度和加速选项。
+Antigravity 风格的双模型编排，适用于 Cherry Studio 2.2.3、2.2.5 和 2.2.6 的 Pi Durable 工作会话。规划模型制定方案和复核，执行器用 Cherry 原生子任务完成委派。两者可以来自不同供应商，并分别使用模型支持的思考档位、服务速度和加速选项。
 
-An independent macOS patch for Cherry Studio 2.2.3 and 2.2.5 that adds a planner/executor pair to the Work model menu, with per-role thinking and speed settings.
+An independent macOS patch for Cherry Studio 2.2.3, 2.2.5, and 2.2.6 that adds a planner/executor pair to the Work model menu, with per-role thinking and speed settings.
 
 ## 安装
 
@@ -15,22 +15,40 @@ An independent macOS patch for Cherry Studio 2.2.3 and 2.2.5 that adds a planner
 ## 使用
 
 - **设置 → 默认模型 → Orchestrator 设置**。配置默认的规划模型、执行器和两者的「响应设置」。档位选项由模型和供应商能力决定。
-- **工作 → Pi Durable 对话 → 模型菜单 → Orchestrator**。可应用默认组合，或用「自定义本次对话」替换这场对话的两个模型及档位。每场对话保留自己的组合。在 2.2.5 中，移入回收站会保留组合，永久删除会话时会清理对应组合。
+- **工作 → Pi Durable 对话 → 模型菜单 → Orchestrator**。可应用默认组合，或用「自定义本次对话」替换这场对话的两个模型及档位。每场对话保留自己的组合。在 2.2.5 和 2.2.6 中，移入回收站会保留组合，永久删除会话时会清理对应组合。
 - 开启编排后，点输入框右下角的档位按钮，在「规划」和「执行器」之间切换。面板显示所选角色的模型名，可以按模型支持情况调整思考深度、服务档位和加速开关。修改仅对本次对话生效，与「自定义本次对话」同步。
 - 在普通模型列表选择模型即可退出编排，选当前规划模型也可以。点「切回单模型」可恢复开启编排前使用的模型。任务运行中请先等该轮结束。
-- 2.2.5 可在工作会话或普通对话菜单中选择「复制 → 会话 ID」。直连 OpenAI Responses 的 GPT-6.2 Sol 支持 Standard、Fast 和 Ultrafast。回复的用量详情可显示服务端返回的实际档位。
+- 2.2.5 和 2.2.6 可在工作会话或普通对话菜单中选择「复制 → 会话 ID」。直连 OpenAI Responses 的 GPT-6.2 Sol 支持 Standard、Fast 和 Ultrafast。回复的用量详情可显示服务端返回的实际档位。
 
 开启 Orchestrator 后，Agent Team 仍可使用。它通过 Cherry 原生 `subagent` 一次派发多项独立任务时，这批任务并行使用当前对话的执行器模型。规划模型收到整批结果后再复核。只有需要前一项结果的任务才分批派发。
 
-在 2.2.5 中，开启编排时，主模型看到的派工工具只列出它能决定的选项。执行器模型取自当前组合，子任务使用独立上下文。
+在 2.2.5 和 2.2.6 中，开启编排时，主模型看到的派工工具只列出它能决定的选项。执行器模型取自当前组合，子任务使用独立上下文。2.2.6 保留原生 /goal、后台子任务和命令审批。
 
-规划模型先只读检查现状，定好验收标准和需要重规划的条件。执行器按计划实施，把产物和检查结果交回。遇到重复失败、实际行为与预期不符或方案漏掉关键决策时，主模型根据现场证据调整方案，再继续派工。简单问答、短改写和需要统一口吻的一小段文稿由主模型直接完成。对于能独立核验的多份交付物或批量核对，规划模型可把其中有实质工作量的部分交给执行器，再核对并整合结果。已选的执行器后来被停用时，主模型仍可直接回答，实际派工时会提示执行器不可用。
+规划模型在正常应答时判断是否派工。简单问答、短改写和需要紧密共用上下文的工作直接完成。能清楚交接和验收的独立实施、草稿或资料核对，可交给执行器。规划模型收到产物和证据后核验，根据实际结果调整方案。已选的执行器后来被停用时，主模型仍可直接回答，实际派工时会提示执行器不可用。
 
-主模型核验证据，针对未通过的项目派回修正并复测。通过即交付。提示词规定每次请求至多两轮返工，遇到无进展或权限阻断时提前收尾并交代未通过项。这套交接参考了 [Google Antigravity Orchestrator](https://antigravity.google/docs/models#orchestrator) 和 [Anthropic 的验收与修正工作流](https://www.anthropic.com/research/building-effective-agents#workflow-evaluator-optimizer)，通过 Cherry 原生子任务执行。
+主模型顺手修复小缺口。需要执行器返工时，只交接未通过的验收项、证据和相关文件，等待实际结果后再复测。通过即交付。提示词要求每次请求至多两轮委派返工，遇到无进展或权限阻断时提前收尾并交代未通过项。设计参考 [Google Antigravity Orchestrator](https://antigravity.google/docs/models#orchestrator) 和 [Anthropic 的验收与修正工作流](https://www.anthropic.com/research/building-effective-agents#workflow-evaluator-optimizer)。
 
-在回复下方打开 Token 统计卡，可在「子任务协作」中查看主模型及每项原生子任务的执行模型、状态、用量和累计模型调用耗时。点击子任务可查看原生详情。向已有子任务发送的跟进单独计数，卡片也会区分手动停止和执行失败。2.2.5 可查看历史回复的实际派工记录。主模型独立回答时，卡片显示「本轮未调用执行器」。新版会为新回复记录当时启用的组合。两个子任务的模型请求时间重叠时，卡片会标明存在并行调用。
+在回复下方打开 Token 统计卡，可在「子任务协作」中查看主模型及每项原生子任务的执行模型、状态、用量和累计模型调用耗时。点击子任务可查看原生详情。向已有子任务发送的跟进单独计数，卡片也会区分手动停止和执行失败。2.2.5 和 2.2.6 可查看历史回复的实际派工记录。主模型独立回答时，卡片显示「本轮未调用执行器」。新版会为新回复记录当时启用的组合。两个子任务的模型请求时间重叠时，卡片会标明存在并行调用。
+
+## 自定义网关档位
+
+在 2.2.5 或 2.2.6 上，可在 `~/Library/Application Support/CherryStudio/gateway-speed.json` 指定要启用档位的服务商。使用本机 Cherry Studio 的服务商 ID，格式如下：
+
+```json
+{
+  "openai_responses": "00000000-0000-0000-0000-000000000001",
+  "google_generate_content": "00000000-0000-0000-0000-000000000002"
+}
+```
+
+- 替换示例 ID，再重跑安装器。不用的线路可省略。配置文件保存在用户数据目录。
+- `openai_responses` 为指定线路的 GPT-6.2 Sol 增加 Standard、Fast、Ultrafast，分别请求 `default`、`fast`、`ultrafast`。
+- `google_generate_content` 为指定线路的 Gemini 4 Hydrogen 和 Neon 增加标准和快速。快速会请求 `priority`。
+- 菜单显示请求档位。供应商实际采用的档位以回包为准。Work 页原生「快速」开关按运行时和模型记忆，切换会话及重启也会保留。
 
 ## 升级与恢复
+
+如果只用 Cherry 原生子智能体，在 macOS 上挂载对应版本的官方 Cherry Studio DMG，退出应用后运行 `./install.command --without-orchestrator "/Volumes/Cherry Studio 2.2.6-arm64/Cherry Studio.app"`。这个入口从官方应用重建，保留复制会话 ID、独立速度档位，并为 2.2.5 保留 Pi 审批修复。已有会话与原生子任务记录继续由 Cherry 读取。单独双击安装器会安装完整 Orchestrator。
 
 已安装本项目的旧版补丁时，可以直接用新版 `install.command` 升级。重复运行时会识别已升级的版本。
 
@@ -40,4 +58,4 @@ An independent macOS patch for Cherry Studio 2.2.3 and 2.2.5 that adds a planner
 
 ## 源码与授权
 
-适配 [CherryHQ/cherry-studio](https://github.com/CherryHQ/cherry-studio) 2.2.3 和 2.2.5 的独立补丁，按 [GNU AGPL v3](LICENSE) 发布。仓库提供补丁与安装源码。本项目由社区维护。
+适配 [CherryHQ/cherry-studio](https://github.com/CherryHQ/cherry-studio) 2.2.3、2.2.5 和 2.2.6 的独立补丁，按 [GNU AGPL v3](LICENSE) 发布。仓库提供补丁与安装源码。本项目由社区维护。

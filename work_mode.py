@@ -1,3 +1,5 @@
+import re
+
 """Patch the Work composer and its Pi Durable runtime in Cherry Studio 2.2.3."""
 
 from hashlib import sha256
@@ -439,7 +441,36 @@ def patch_native_work_model_selection(source):
             if (await props.onModelSelect(nextModel, afterModelChange) === true) await afterModelChange();''')
 
 
+def patch_native_work_top_bar_226(source):
+    signature = 'async (nextModel, updateAgentDefault = false, afterModelChange) => {'
+    if signature in source:
+        return source
+    source = replace_once(source, '\t\t\t\tagent: activeAgent,\n\t\t\t\tlocalSessionId: sessionSnapshot.id,',
+                          '\t\t\t\tagent: activeAgent,\n\t\t\t\tsessionId: sessionSnapshot.id,\n\t\t\t\tlocalSessionId: sessionSnapshot.id,')
+    source = replace_once(source, 'async (nextModel, updateAgentDefault = false) => {', signature)
+    source = replace_once(source, 'if (!sessionSnapshot || !activeAgent || !nextModel || nextModel.id === activeModel?.id) return;',
+                          """if (!sessionSnapshot || !activeAgent || !nextModel) return;
+		if (nextModel.id === activeModel?.id) {
+			await afterModelChange?.();
+			return;
+		}""")
+    source = replace_once(source, 'model: nextModel,\n\t\t\tupdateAgentDefault', 'model: nextModel,\n\t\t\tupdateAgentDefault,\n\t\t\tafterModelChange')
+    source = replace_once(source, 'await applyModelSwitch(target);',
+                          'if (await applyModelSwitch(target)) await target.afterModelChange?.();')
+    source = replace_once(source,
+                          'onModelSelect: (model) => handleAgentModelChange(model, true),',
+                          'onModelSelect: (model, afterModelChange) => handleAgentModelChange(model, true, afterModelChange),')
+    return replace_once(source,
+                        'if (await applyModelSwitch(modelSwitchTarget) && skipModelSwitchConfirmation) setSkipModelSwitchConfirmationsForAppRun(true);',
+                        """if (await applyModelSwitch(modelSwitchTarget)) {
+					if (skipModelSwitchConfirmation) setSkipModelSwitchConfirmationsForAppRun(true);
+					await modelSwitchTarget.afterModelChange?.();
+				}""")
+
+
 def patch_native_work_top_bar(source):
+    if 'async (nextModel, updateAgentDefault = false' in source:
+        return patch_native_work_top_bar_226(source)
     signature = 'const handleAgentModelChange = (0, import_react.useCallback)(async (nextModel, afterModelChange) => {'
     if signature in source:
         return source
@@ -535,13 +566,12 @@ function cherryOrchestratorRequestControls(input, mode, role) {
     };
 }
 const CHERRY_ORCHESTRATOR_INSTRUCTIONS = [
-    "Orchestrator mode is active for this Work conversation. You are its planning and review model.",
-    "Handle simple or tightly coupled work directly. Honor explicit requests to work alone. Judge delegation by the value of a separate contribution, regardless of length, item count, or whether any files change.",
-    "When a substantive part can be drafted, completed or checked independently and doing so saves work or improves quality, use the native subagent tool for that part before composing the final answer. This includes text-only deliverables: a distinct draft for another audience, a batch of records to assess, or an independent check against source data. Skip duplicate reviews and trivial handoffs.",
-    "Own the remaining work and final decisions. Give the executor the source context, a bounded assignment and a success criterion. Ask for just the required output and concise supporting evidence. Launch independent tool calls together where supported. For changes, inspect the current state first. If the tool is unavailable, complete what you can yourself.",
-    "Before delivery, verify the user's explicit constraints and cross-check key facts and figures against sources. Mark missing values for confirmation or state assumptions explicitly. Review the actual results, test where warranted, and adjust the plan at meaningful milestones.",
-    "For a fixable failure, send only the unmet criterion, evidence, and relevant paths back to the executor. Recheck the failed and affected criteria. Deliver as soon as the criteria pass.",
-    "Allow at most two correction rounds per request. Stop earlier when a correction makes no progress or further work depends on user input or permission. Report remaining issues and the evidence you have."
+    "You are the planner and final reviewer. Handle quick questions, small edits and work requiring tightly shared context yourself. Honor the user's delegation preference. Decide within your normal turn without a separate classification step.",
+    "Delegate when a substantial piece has a clear handoff and a useful result you can verify, including a standalone implementation, an independent text draft, or evidence gathering. Skip duplicate reviews and trivial handoffs. If delegation is unavailable or fails, do what you can yourself.",
+    "Use the native subagent tool. Pass the goal, relevant sources or paths, and an acceptance criterion. Ask for concise results and evidence. Start independent calls in the same batch. Sequence dependent work, and keep the plan and final decisions yourself.",
+    "Before delivery check actual results against the user's requirements. Verify key claims against sources or run checks when appropriate. If evidence changes the plan, adjust it. Deliver as soon as the required checks pass.",
+    "Fix small gaps yourself. For a substantial correction needed before delivery, start a focused foreground subagent with the failed criterion, evidence and relevant artifact paths. A message_subagent acknowledgement alone does not mean the correction is done. Check the new result and anything affected by it.",
+    "Limit delegated rework to two rounds per request. If it stalls or requires user input or permission, complete what you can and state what remains unverified or undone."
 ].join("\n");
 '''
 
@@ -565,12 +595,13 @@ def patch_planner_routing(source):
     end = r'].join("\n");' + "\n"
     return _upgrade_profile_block(source, start, end, MODE_HELPERS[MODE_HELPERS.index(start):], (
         "5f6dfea1863f9291f4c57f29f1c7f6dd0a2f90d2467b814a0bcf34e543faaa4d",
+        "ca1779fde89400d0997fcf8bd4530534763d77d453175709155fe4e72a41248c",
     ))
 
 
 def patch_deleted_session_profiles(source):
     """Forget profiles only after the native deletion transaction removed the row."""
-    anchor = "async finishDeletion(sessionIds, deliveryResults, retrySessionIds = []) {"
+    anchor, = re.findall(r"async finishDeletion\(sessionIds, deliveryResults, retrySessionIds = \[\](?:, archiveClose = false)?\) \{", source)
     call = "\n\t\tcherryForgetDeletedSessionProfiles(sessionIds);"
     if anchor + call in source:
         return source
@@ -613,6 +644,7 @@ def patch_session_profiles_main(source):
             "53293bb8f394789f7a116d3bb7c01285849838a34f40b2f9b2bde90ed2ba0730",
             "4d9d8ea38bbd877007203e2f2a1de6a635d4a036151ac2eb164fb6b94a4960c0",
             "263bf43d76703e776c0ed7c7ad14fd5590210ff79606d84b0fcbf093b6aa0dda",
+            "cdea9604ae9e6d5c6add30fa67a2e5ae13b8a903a3dc5f5a3cc09e3ce93da082",
         ),
     )
     old_check = "                    if (active) cherryOrchestratorCheckModel(active.executor);\n"
@@ -826,6 +858,22 @@ def patch_native_turn_configuration(source):
     return replace_once(source, previous, NATIVE_MODE_CONFIGURATION)
 
 
+def patch_native_profile_read(source):
+    """Keep regular Pi turns usable if Orchestrator's settings cannot be read."""
+    previous = '''const mode = cherryOrchestratorMode(this.input.sessionId);
+                const active = !this.input.headless && mode?.planner === root.input.modelId ? mode : null;'''
+    updated = '''let mode = null;
+                if (!this.input.headless) {
+                    try {
+                        mode = cherryOrchestratorMode(this.input.sessionId);
+                    } catch (error) {
+                        console.warn("Cherry Orchestrator could not read the session profile", error);
+                    }
+                }
+                const active = mode?.planner === root.input.modelId ? mode : null;'''
+    return source if updated in source else replace_once(source, previous, updated)
+
+
 def patch_native_durable(source):
     # 2.2.5 owns queue admission, native checkpoints and provider registration.
     # Refresh instructions for a new turn while leaving queued work untouched.
@@ -840,7 +888,8 @@ def patch_native_durable(source):
                 }
             }
 """ + needle)
-    anchor = '\t\t\t\t\troot: () => require_nativeInteraction.runtimeId(this.roots.get(context.id)?.context.nativeThreadId'
+    # The runtime moved modules in 2.2.6, but this root binding stayed local.
+    anchor, = re.findall(r"(?m)^\t{5}root: \(\) => [\w$]+\.runtimeId\(this\.roots\.get\(context\.id\)[^\n]+", source)
     source = replace_once(source, anchor, '\t\t\t\t\torchestratorMode: () => host.orchestratorMode,\n' + anchor)
     anchor = '\tconst host = {\n\t\t...createPiInteractionPorts(options),'
     source = replace_once(source, anchor, anchor + '\n\t\t' + DISPATCH_EXECUTOR)
@@ -911,12 +960,15 @@ def patch_executor_binding(source, native_durable=False):
     )
 
 
-def patch_behavior(source):
+def patch_behavior(source, *, preserve_background=False):
     needle = 'async function spawn(context, call) {\n\tconst named'
-    return replace_once(source, needle, '''
+    replacement = '''
 async function spawn(context, call) {
     const executor = context.host.orchestratorExecutor?.(call.thread);
     if (executor) {
         call = { ...call, args: { ...fieldsOf(call.args), model: executor, fork: false, background: false } };
     }
-\tconst named'''.lstrip("\n"))
+\tconst named'''.lstrip("\n")
+    if preserve_background:
+        replacement = replacement.replace(", background: false", "")
+    return replace_once(source, needle, replacement)
