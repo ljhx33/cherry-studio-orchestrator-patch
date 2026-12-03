@@ -3,16 +3,27 @@
 from work_mode import replace_once
 
 
+NATIVE_FAST_CAPABILITY = ('!serviceTierControl?.options.includes("ultrafast") && '
+                          'require_ModelService.isSupportFastMode(provider, model) && '
+                          'provider.fastMode.transport === "openai-priority"')
+LEGACY_FAST_CONDITION = NATIVE_FAST_CAPABILITY.replace('&& require_ModelService',
+                                                       '&& request.fastMode === true && require_ModelService')
+
+
 def patch_stream_speed(source):
-    if "requestedServiceTier: fastTransport" in source:
+    if "const supportsNativeFastTransport =" in source:
         return source
-    anchor = '\tif (!serviceTierControl?.options.includes("ultrafast") && request.fastMode === true && require_ModelService.isSupportFastMode(provider, model) && provider.fastMode.transport === "openai-priority") {'
-    source = replace_once(source, anchor, anchor[:-3].replace("\tif (", "\tconst fastTransport = ", 1) + ";\n\tif (fastTransport) {")
-    anchor = '\t\tobserveDirectSolSpeed: serviceTierControl?.options.includes("ultrafast") === true,'
-    source = replace_once(source, anchor, '''\t\tobserveDirectSolSpeed: serviceTierControl?.options.includes("ultrafast") === true || fastTransport,
+    transport = (f'\tconst supportsNativeFastTransport = {NATIVE_FAST_CAPABILITY};\n'
+                 '\tconst fastTransport = supportsNativeFastTransport && request.fastMode === true;')
+    if "requestedServiceTier: fastTransport" in source:
+        source = replace_once(source, f'\tconst fastTransport = {LEGACY_FAST_CONDITION};', transport)
+        return replace_once(source, '''\t\tobserveDirectSolSpeed: serviceTierControl?.options.includes("ultrafast") === true || fastTransport,
 \t\trequestedServiceTier: fastTransport ? "fast" : serviceTierControl
 \t\t\t? resolveServiceTierSelection(serviceTierControl, request.serviceTier ?? assistant?.settings.service_tier)
-\t\t\t: void 0,''')
+\t\t\t: void 0,''', STREAM_SPEED_OPTIONS)
+    source = replace_once(source, f'\tif ({LEGACY_FAST_CONDITION}) {{', transport + '\n\tif (fastTransport) {')
+    anchor = '\t\tobserveDirectSolSpeed: serviceTierControl?.options.includes("ultrafast") === true,'
+    source = replace_once(source, anchor, STREAM_SPEED_OPTIONS)
     anchor = 'function resolveServiceTierWireValue(control, selection) {\n\tconst effective = selection && control.options.includes(selection) ? selection : control.default;'
     source = replace_once(source, anchor, '''function resolveServiceTierSelection(control, selection) {
 \treturn selection && control.options.includes(selection) ? selection : control.default;
@@ -25,6 +36,12 @@ function resolveServiceTierWireValue(control, selection) {
     anchor = '\t\t\t\t...finalMessage?.metadata?.actualServiceTiers?.length ? { actualServiceTiers: finalMessage.metadata.actualServiceTiers } : {},'
     return replace_once(source, anchor, anchor + '''
 \t\t\t\t...finalMessage?.metadata?.requestedServiceTiers?.length ? { requestedServiceTiers: finalMessage.metadata.requestedServiceTiers } : {},''')
+
+
+STREAM_SPEED_OPTIONS = '''\t\tobserveDirectSolSpeed: serviceTierControl?.options.includes("ultrafast") === true || supportsNativeFastTransport,
+\t\trequestedServiceTier: fastTransport ? "fast" : serviceTierControl
+\t\t\t? resolveServiceTierSelection(serviceTierControl, request.serviceTier ?? assistant?.settings.service_tier)
+\t\t\t: supportsNativeFastTransport ? "standard" : void 0,'''
 
 
 def patch_native_speed(source):
