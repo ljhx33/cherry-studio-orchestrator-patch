@@ -22,6 +22,8 @@ def patch_cache(source):
 
 
 def patch_role_speed_controls(source):
+    if 'const acceleratedTier = supportedAccelerationTier(tiers);' in source:
+        return source
     if '!tiers.includes("ultrafast") && model?.supportsFastMode' not in source:
         source = replace_once(source, 'model?.supportsFastMode === true && jsx("div", {',
                               '!tiers.includes("ultrafast") && model?.supportsFastMode === true && jsx("div", {')
